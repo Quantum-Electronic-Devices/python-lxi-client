@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import ipaddress
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 
@@ -25,9 +26,12 @@ from lxi_client import (
     connect_vxi11,
     create_block,
 )
+from lxi_client.vxi11.interrupts import InterruptListener
 
 MAX_WAIT = 0.05
+QUESTIONABLE = 0x08
 MESSAGE_AVAILABLE = 0x10
+SERVICE_REQUEST = 0x40
 
 
 @pytest.fixture(autouse=True)
@@ -172,6 +176,104 @@ async def test_closed_connection(vxi11_port: int) -> None:
     for task in query, device.write("*CLS"):
         with pytest.raises(ConnectionAbortedError, match="is closed"):
             await task
+
+
+async def test_service_requests(vxi11_port: int) -> None:
+    async def ask_later() -> None:
+        await asyncio.sleep(0.05)
+        await device.write("*ESE?")
+
+    async with connect_vxi11(HOST, port=vxi11_port) as device, asyncio.TaskGroup() as tasks:
+        await device.write(f"*SRE {QUESTIONABLE | MESSAGE_AVAILABLE};:STAT:QUES:ENAB 1")
+        # This request comes before the program waits for one. The trigger sets a bit there.
+        await device.trigger()
+        await asyncio.sleep(0.05)
+        statuses = []
+        async for status in device.service_requests():
+            statuses.append(status)
+            if len(statuses) == 2:
+                break
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await device.wait_for_service_request()
+            tasks.create_task(ask_later())
+    assert statuses == [
+        SERVICE_REQUEST | QUESTIONABLE,
+        SERVICE_REQUEST | QUESTIONABLE | MESSAGE_AVAILABLE,
+    ]
+
+
+async def test_cancelled_wait_for_service_request(vxi11_port: int) -> None:
+    """The device may not tell a second time what it wants."""
+    async with connect_vxi11(HOST, port=vxi11_port) as device:
+        await device.write(f"*SRE {QUESTIONABLE};:STAT:QUES:ENAB 1;*TRG;:WAIT?")
+        status = 0
+        for _ in range(50):
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(0):
+                    status = await device.wait_for_service_request()
+                    break
+            await asyncio.sleep(0.02)
+        assert status & (SERVICE_REQUEST | QUESTIONABLE) == SERVICE_REQUEST | QUESTIONABLE
+
+
+async def test_service_request_at_the_end(vxi11_port: int) -> None:
+    async with connect_vxi11(HOST, port=vxi11_port) as device:
+        request = asyncio.create_task(device.wait_for_service_request())
+        await asyncio.sleep(0.05)
+    async with connect_vxi11(HOST, port=vxi11_port) as other_device:
+        pass
+    for task in request, device.wait_for_service_request(), other_device.wait_for_service_request():
+        with pytest.raises(ConnectionAbortedError, match="is closed"):
+            await task
+
+
+async def test_service_requests_with_firewall() -> None:
+    answers = {10: (0, 1, 0, 0), 25: (6,)}
+
+    async def serve(call: Call) -> bytes:
+        return call.reply(pack_unsigned(*answers.get(call.procedure, (0, 0))))
+
+    async with fake_device(serve) as port, connect_vxi11(HOST, port=port) as device:
+        for _ in range(2):
+            with pytest.raises(DeviceError, match="can't connect to this computer"):
+                await device.wait_for_service_request()
+
+
+async def test_lost_service_requests() -> None:
+    async def serve(call: Call) -> bytes:
+        if call.procedure == 10:
+            return create_link(call)
+        if call.procedure == 25:
+            address, port = call.arguments.unsigned(), call.arguments.unsigned()
+            _, writer = await asyncio.open_connection(str(ipaddress.ip_address(address)), port)
+            writer.close()
+        return call.reply(pack_unsigned(0, 0))
+
+    async with fake_device(serve) as port, connect_vxi11(HOST, port=port) as device:
+        with pytest.raises(ConnectionAbortedError, match="has closed"):
+            await device.wait_for_service_request()
+        # Everything else still works
+        assert await device.read_status() == 0
+
+
+async def test_wrong_status_after_service_request() -> None:
+    async def serve(call: Call) -> bytes:
+        return create_link(call) if call.procedure == 10 else call.reply(pack_unsigned(0))
+
+    async with fake_device(serve) as port, connect_vxi11(HOST, port=port) as device:
+        for _ in range(2):
+            with pytest.raises(DeviceError, match="too short"):
+                await device.wait_for_service_request()
+
+
+async def test_service_request_from_stranger() -> None:
+    listener = InterruptListener("192.0.2.1")
+    _, port = await listener.start(HOST)
+    reader, writer = await asyncio.open_connection(HOST, port)
+    assert await reader.read() == b""
+    writer.close()
+    await listener.close()
 
 
 @asynccontextmanager

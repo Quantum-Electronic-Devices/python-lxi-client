@@ -78,6 +78,13 @@ class ProgramConnection:
     def is_busy(self) -> bool:
         return self._lock.locked()
 
+    @property
+    def hosts(self) -> tuple[str, str]:
+        """The IP addresses of this computer and of the device."""
+        this_host: str = self._writer.get_extra_info("sockname")[0]
+        device: str = self._writer.get_extra_info("peername")[0]
+        return this_host, device
+
     async def call(self, procedure: int, *numbers: int, data: bytes | None = None) -> Results:
         """Call a procedure with the numbers and the data.
 
@@ -101,7 +108,7 @@ class ProgramConnection:
         try:
             self._writer.write(struct.pack("!I", _IS_LAST | length) + header + arguments)
             await self._writer.drain()
-            reply = Results(await self._read_reply())
+            reply = Results(await read_record(self._reader))
             if (reply.read_number(), reply.read_number()) != (call_id, _IS_REPLY):
                 raise ConnectionAbortedError("The device has answered something else")
         except asyncio.IncompleteReadError:
@@ -121,14 +128,16 @@ class ProgramConnection:
             raise DeviceError("The device does not support this")
         return reply
 
-    async def _read_reply(self) -> bytes:
-        reply = bytearray()
-        is_last = False
-        while not is_last:
-            header = int.from_bytes(await self._reader.readexactly(4), "big")
-            is_last = bool(header & _IS_LAST)
-            length = header & ~_IS_LAST
-            if len(reply) + length > _MAX_LENGTH:
-                raise ConnectionAbortedError("The device has sent an answer that is too long")
-            reply += await self._reader.readexactly(length)
-        return bytes(reply)
+
+async def read_record(reader: asyncio.StreamReader) -> bytes:
+    """Return the next message of a connection. It can have several parts."""
+    record = bytearray()
+    is_last = False
+    while not is_last:
+        header = int.from_bytes(await reader.readexactly(4), "big")
+        is_last = bool(header & _IS_LAST)
+        length = header & ~_IS_LAST
+        if len(record) + length > _MAX_LENGTH:
+            raise ConnectionAbortedError("The device has sent a message that is too long")
+        record += await reader.readexactly(length)
+    return bytes(record)
