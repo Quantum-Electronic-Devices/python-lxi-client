@@ -8,6 +8,7 @@ from lxi_client.hislip.messages import Channel, Message, MessageType
 
 HOST = "127.0.0.1"
 FIRST_ID = 0xFFFFFF00
+_VERSION = 0x0200
 _SESSION = 7
 
 
@@ -32,6 +33,7 @@ class FakeHislip:
 async def fake_hislip(
     script: Callable[[FakeHislip], Coroutine[None, None, None]],
     *,
+    control_code: int = 0,
     max_part: int = 1 << 20,
 ) -> AsyncGenerator[int]:
     """Start a device for one client. It runs the script once the client is connected.
@@ -47,7 +49,7 @@ async def fake_hislip(
         synchronous = await channels.get()
         await synchronous.receive()
         synchronous.write(
-            Message(MessageType.INITIALIZE_RESPONSE, parameter=0x0200 << 16 | _SESSION)
+            Message(MessageType.INITIALIZE_RESPONSE, control_code, _VERSION << 16 | _SESSION)
         )
         asynchronous = await channels.get()
         assert (await asynchronous.receive()).parameter == _SESSION

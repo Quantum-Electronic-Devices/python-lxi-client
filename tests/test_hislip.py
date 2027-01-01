@@ -1,23 +1,13 @@
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import pytest
 from fake_hislip import FIRST_ID, HOST, FakeHislip, fake_hislip
-from lxi_host.hislip import HislipServer
-from lxi_host.scpi import Instrument
 
 from lxi_client import DeviceError, connect, connect_hislip
 from lxi_client.hislip.messages import Message, MessageType
-
-
-@pytest.fixture
-async def port(instrument: Instrument) -> AsyncIterator[int]:
-    server = HislipServer({"hislip0": instrument}, HOST, 0)
-    await server.start()
-    yield server.port
-    await server.close()
 
 
 @asynccontextmanager
@@ -34,21 +24,21 @@ async def answering(answer: bytes) -> AsyncGenerator[int]:
         yield server.sockets[0].getsockname()[1]
 
 
-async def test_connect(port: int) -> None:
-    async with connect(f"TCPIP::{HOST}::hislip0,{port}::INSTR") as device:
+async def test_connect(hislip_port: int) -> None:
+    async with connect(f"TCPIP::{HOST}::hislip0,{hislip_port}::INSTR") as device:
         assert await device.query("*IDN?") == "Maker,Model 1,42,1.0"
         await device.write("*ESE 5")
         assert await device.query(b"*ESE?") == "5"
 
 
-async def test_unknown_sub_address(port: int) -> None:
+async def test_unknown_sub_address(hislip_port: int) -> None:
     with pytest.raises(ConnectionResetError, match="There is no instrument"):
-        async with connect_hislip(HOST, "hislip9", port):
+        async with connect_hislip(HOST, "hislip9", hislip_port):
             pass
 
 
-async def test_end_of_block(port: int) -> None:
-    async with connect_hislip(HOST, port=port) as device:
+async def test_end_of_block(hislip_port: int) -> None:
+    async with connect_hislip(HOST, port=hislip_port) as device:
         query = asyncio.create_task(device.query("WAIT?"))
         await asyncio.sleep(0.05)
     with pytest.raises(ConnectionAbortedError, match="closed"):
@@ -58,15 +48,15 @@ async def test_end_of_block(port: int) -> None:
 
 
 @pytest.mark.parametrize("data", [b"", b"\n", bytes(range(256)) * 1000])
-async def test_binary_data(port: int, data: bytes) -> None:
+async def test_binary_data(hislip_port: int, data: bytes) -> None:
     size = str(len(data)).encode()
     block = b"#%d%s%s" % (len(size), size, data)
-    async with connect_hislip(HOST, port=port) as device:
+    async with connect_hislip(HOST, port=hislip_port) as device:
         assert await device.query_bytes(b"ECHO:DATA? " + block) == block
 
 
-async def test_several_tasks(port: int) -> None:
-    async with connect_hislip(HOST, port=port) as device:
+async def test_several_tasks(hislip_port: int) -> None:
+    async with connect_hislip(HOST, port=hislip_port) as device:
         late, zero, one = await asyncio.gather(
             device.query("WAIT?"), device.query("*ESE?"), device.query("*OPC?")
         )
@@ -74,8 +64,8 @@ async def test_several_tasks(port: int) -> None:
 
 
 @pytest.mark.parametrize("seconds", [0.05, 0.3])
-async def test_cancelled_query(port: int, seconds: float) -> None:
-    async with connect_hislip(HOST, port=port) as device:
+async def test_cancelled_query(hislip_port: int, seconds: float) -> None:
+    async with connect_hislip(HOST, port=hislip_port) as device:
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.05):
                 await device.query("WAIT?")
@@ -201,7 +191,6 @@ async def test_lost_connection() -> None:
         (b"SSH-2.0-OpenSSH_10.0\r\n", ConnectionAbortedError, "does not use HiSLIP"),
         (Message(MessageType.ERROR, payload=b"no"), ConnectionRefusedError, "refuses .*: no"),
         (Message(MessageType.DATA), ConnectionAbortedError, "too early"),
-        (Message(MessageType.INITIALIZE_RESPONSE, 1), NotImplementedError, "overlapped"),
         (Message(MessageType.INITIALIZE_RESPONSE, 2), NotImplementedError, "encryption"),
     ],
 )

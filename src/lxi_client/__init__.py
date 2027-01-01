@@ -2,7 +2,7 @@
 
 from ._connect import connect
 from .addresses import Address, HislipAddress, SocketAddress, Vxi11Address, parse_address
-from .connection import Connection, DeviceError
+from .connection import Connection, DeviceError, InstrumentConnection
 from .hislip import HislipConnection, connect_hislip
 from .raw_socket import SocketConnection, connect_socket
 
@@ -12,6 +12,7 @@ __all__ = [
     "DeviceError",
     "HislipAddress",
     "HislipConnection",
+    "InstrumentConnection",
     "SocketAddress",
     "SocketConnection",
     "Vxi11Address",

@@ -60,6 +60,22 @@ any more then, because the next query could get the old answer. Connect again in
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
 
+### Status and service requests
+
+HiSLIP can do more than send commands:
+
+```python
+async with connect_hislip("192.168.1.2") as device:
+    await device.trigger()
+    print(await device.read_status())
+    await device.clear()  # cancels what the instrument has not done yet
+
+    # Let the instrument tell when its measurement is complete
+    await device.write("*ESE 1;*SRE 32;:INITiate;*OPC")
+    async for status in device.service_requests():
+        ...
+```
+
 ## Development
 
 CI tests Linux and Windows.
