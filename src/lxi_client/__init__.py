@@ -3,7 +3,7 @@
 from ._connect import connect
 from .addresses import Address, HislipAddress, SocketAddress, Vxi11Address, parse_address
 from .connection import Connection, DeviceError, InstrumentConnection
-from .hislip import HislipConnection, connect_hislip
+from .hislip import HislipConnection, Login, LoginError, connect_hislip
 from .raw_socket import SocketConnection, connect_socket
 from .tls import Tls
 
@@ -14,6 +14,8 @@ __all__ = [
     "HislipAddress",
     "HislipConnection",
     "InstrumentConnection",
+    "Login",
+    "LoginError",
     "SocketAddress",
     "SocketConnection",
     "Tls",

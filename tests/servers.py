@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import NamedTuple, Protocol
 
 HOST = "127.0.0.1"
+USER = "al=ice, Jr."
+# SASLprep changes the special space and the character for 2
+PASSWORD = "pass\u00a0word\u00b2"
 
 
 class Files(NamedTuple):
