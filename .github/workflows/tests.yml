@@ -4,13 +4,16 @@ on:
   push:
     branches: [ master ]
   pull_request:
+  # The workflows that publish the package call this one, so that they only upload what was tested
+  workflow_call:
 
 # The jobs ask for the permissions they need
 permissions: {}
 
-# A new push to a pull request makes the running tests obsolete
+# A new push to a pull request makes the running tests obsolete. For a call, github.workflow is the name of the caller.
+# "tests" keeps this group apart from that of the caller.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

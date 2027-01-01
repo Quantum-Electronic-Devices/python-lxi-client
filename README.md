@@ -123,6 +123,15 @@ dependencies in `pyproject.toml`, or to get newer versions, write the file again
 
     uv pip compile pyproject.toml --group build --group lint --group test --universal --python-version 3.13 --generate-hashes --upgrade -o requirements-dev.txt
 
+### Release
+
+Publish a GitHub release with a new tag, for example `0.1.0`. CI then tests the package and uploads it
+to [PyPI](https://pypi.org/project/lxi-client/). The tag is the version. Each commit on `master` goes to
+[TestPyPI](https://test.pypi.org/project/lxi-client/) as a development version.
+
+Both need a [trusted publisher](https://docs.pypi.org/trusted-publishers/) for this repository, with the
+workflow `publish-pypi.yml` and the environment `pypi`, or `publish-test-pypi.yml` and `testpypi`.
+
 ## Licence
 
 GPL-3.0-or-later, see [LICENSE](LICENSE).
