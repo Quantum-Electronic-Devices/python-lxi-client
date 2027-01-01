@@ -1,0 +1,169 @@
+import asyncio
+import contextlib
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+
+import pytest
+from lxi_host.scpi import Instrument, TcpServer
+
+from lxi_client import HislipAddress, SocketAddress, connect, connect_socket
+
+HOST = "127.0.0.1"
+
+
+@pytest.fixture
+async def port(instrument: Instrument) -> AsyncIterator[int]:
+    server = TcpServer(instrument, HOST, 0, max_message_length=1 << 20)
+    await server.start()
+    yield server.port
+    await server.close()
+
+
+@asynccontextmanager
+async def fake_device(
+    serve: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Coroutine[None, None, None]],
+) -> AsyncGenerator[int]:
+    """Start a device that does what lxi-host never does. Yields its port."""
+    server = await asyncio.start_server(serve, HOST, 0)
+    try:
+        yield server.sockets[0].getsockname()[1]
+    finally:
+        server.close()
+        server.abort_clients()
+        await server.wait_closed()
+
+
+@asynccontextmanager
+async def answering(answer: bytes) -> AsyncGenerator[int]:
+    """Start a device that answers everything with these bytes, and then closes the connection."""
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        # In two parts, because an answer can arrive like this too
+        for part in (answer[:5], answer[5:]):
+            writer.write(part)
+            await asyncio.sleep(0.01)
+        writer.close()
+
+    async with fake_device(serve) as port:
+        yield port
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+async def test_connect(port: int, as_text: bool) -> None:
+    address = f"TCPIP::{HOST}::{port}::SOCKET" if as_text else SocketAddress(HOST, port)
+    async with connect(address) as device:
+        assert await device.query("*IDN?") == "Maker,Model 1,42,1.0"
+        await device.write("*ESE 5\n")
+        assert await device.query(b"*ESE?") == "5"
+
+
+async def test_connect_with_other_protocol() -> None:
+    with pytest.raises(NotImplementedError):
+        connect(HislipAddress(HOST))
+
+
+async def test_end_of_block(port: int) -> None:
+    async with connect_socket(HOST, port) as device:
+        pass
+    with pytest.raises(ConnectionError, match="closed"):
+        await device.write("*CLS")
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"a\n#15\n\"'", bytes(range(256)) * 1000])
+async def test_binary_data(port: int, data: bytes) -> None:
+    size = str(len(data)).encode()
+    block = b"#%d%s%s" % (len(size), size, data)
+    async with connect_socket(HOST, port) as device:
+        assert await device.query_bytes(b"ECHO:DATA? " + block) == block
+        assert await device.query("*OPC?") == "1"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b'"#15",1',
+        b'-113,"Undefined header;""#19"""',
+        b'12,#15a\nb"c,#11\n,"#19"',
+        b"#H7F",
+        b"CURV #12\n\n",
+        # Neither of them is a block
+        b"#9123",
+        b"Model#19",
+        b"x" * 200_000,
+    ],
+)
+async def test_answer(answer: bytes) -> None:
+    async with answering(answer + b"\n") as port, connect_socket(HOST, port) as device:
+        assert await device.query_bytes("X?") == answer
+
+
+@pytest.mark.parametrize("answer", [b"", b"1", b"#15ab\n"])
+async def test_incomplete_answer(answer: bytes) -> None:
+    async with answering(answer) as port, connect_socket(HOST, port) as device:
+        with pytest.raises(ConnectionResetError):
+            await device.query("X?")
+        with pytest.raises(ConnectionAbortedError):
+            await device.query("X?")
+
+
+async def test_several_tasks(port: int) -> None:
+    async with connect_socket(HOST, port) as device:
+        late, zero, one = await asyncio.gather(
+            device.query("WAIT?"), device.query("*ESE?"), device.query("*OPC?")
+        )
+    assert (late, zero, one) == ("late", "0", "1")
+
+
+async def test_cancelled_query(port: int) -> None:
+    async with connect_socket(HOST, port) as device:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.query("WAIT?")
+        with pytest.raises(ConnectionAbortedError, match="cancelled"):
+            await device.query("*OPC?")
+
+
+async def test_cancelled_before_its_turn(port: int) -> None:
+    async with connect_socket(HOST, port) as device:
+        first = asyncio.create_task(device.query("WAIT?"))
+        await asyncio.sleep(0)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.query("*ESE?")
+        assert await first == "late"
+        assert await device.query("*OPC?") == "1"
+
+
+async def test_refused_connection() -> None:
+    async with answering(b"") as port:
+        pass
+    with pytest.raises(OSError):
+        async with connect_socket(HOST, port):
+            pass
+
+
+async def test_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(host: str, port: int) -> None:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(asyncio, "open_connection", never)
+    with pytest.raises(TimeoutError, match="does not answer"):
+        async with connect_socket(HOST, connect_timeout=0.01):
+            pass
+
+
+async def test_close_without_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lxi_client._streams._CLOSE_TIMEOUT", 0.05)
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # It reads nothing, so what was sent never leaves the computer
+        await asyncio.sleep(10)
+        writer.close()
+
+    async with fake_device(serve) as port, asyncio.timeout(1):
+        async with connect_socket(HOST, port) as device:
+            # Windows takes everything at once, and Linux waits for the device
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await device.write(bytes(50_000_000))

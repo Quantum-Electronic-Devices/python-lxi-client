@@ -6,7 +6,8 @@
 
 # python-lxi-client
 
-An asyncio client for LXI instruments. It is at an early stage and can't connect to an instrument yet.
+An asyncio client for LXI instruments. It is at an early stage and only supports raw SCPI sockets so
+far. HiSLIP and VXI-11 will follow.
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
@@ -14,6 +15,7 @@ An asyncio client for LXI instruments. It is at an early stage and can't connect
 ## Contents
 
 - [Installation](#installation)
+- [Usage](#usage)
 - [Development](#development)
 - [Licence](#licence)
 
@@ -24,6 +26,33 @@ An asyncio client for LXI instruments. It is at an early stage and can't connect
 Python 3.13 or newer:
 
     python -m pip install git+https://github.com/Quantum-Electronic-Devices/python-lxi-client
+
+## Usage
+
+```python
+import asyncio
+
+from lxi_client import connect
+
+
+async def main():
+    async with connect("TCPIP::192.168.1.2::5025::SOCKET") as device:
+        await device.write("SOURce:VOLTage 2")
+        async with asyncio.timeout(5):
+            print(await device.query("MEASure:VOLTage?"))
+
+
+asyncio.run(main())
+```
+
+The address is the one that VISA uses. The connection is closed at the end of the `async with` block.
+
+An instrument does not answer a query that it does not understand, so use `asyncio.timeout()`. A raw
+socket can't be used any more after a query was cancelled, for example by a timeout, because the next
+query could get the old answer. Connect again then.
+
+`query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
+same time.
 
 ## Development
 

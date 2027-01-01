@@ -24,7 +24,7 @@ Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-client"
 # After a change here or in dependencies, update requirements-dev.txt (see README.md)
 build = ["build~=1.3", "setuptools>=77", "setuptools-scm>=8", "twine~=7.0"]
 lint = ["mypy~=2.4", "pre-commit~=4.0", "ruff~=0.14"]
-test = ["pytest~=9.0", "pytest-cov~=7.0"]
+test = ["lxi-host~=1.1", "pytest~=9.0", "pytest-asyncio~=1.3", "pytest-cov~=7.0"]
 
 # The version comes from the git tag of the release
 [tool.setuptools_scm]
@@ -36,6 +36,8 @@ lxi_client = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 source = ["src"]
