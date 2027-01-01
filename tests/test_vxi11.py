@@ -45,7 +45,7 @@ async def test_connect(instrument: Instrument, monkeypatch: pytest.MonkeyPatch) 
     async with running(server):
         assert server.port_mapper is not None
         port = server.port_mapper.port
-        monkeypatch.setattr("lxi_client.vxi11.connection._PORT_MAPPER_PORT", port)
+        monkeypatch.setattr("lxi_client.vxi11.connection.PORT_MAPPER_PORT", port)
         async with connect(f"TCPIP::{HOST}::INSTR") as device:
             assert await device.query("*IDN?") == "Maker,Model 1,42,1.0"
         with pytest.raises(ConnectionRefusedError, match="does not have such an instrument"):
@@ -58,7 +58,7 @@ async def test_no_vxi11(monkeypatch: pytest.MonkeyPatch) -> None:
         return call.reply(pack_unsigned(0))
 
     async with fake_device(serve) as port:
-        monkeypatch.setattr("lxi_client.vxi11.connection._PORT_MAPPER_PORT", port)
+        monkeypatch.setattr("lxi_client.vxi11.connection.PORT_MAPPER_PORT", port)
         with pytest.raises(ConnectionRefusedError, match="does not support VXI-11"):
             async with connect_vxi11(HOST):
                 pass
