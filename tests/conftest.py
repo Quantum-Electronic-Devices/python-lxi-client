@@ -1,7 +1,9 @@
 import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
-from lxi_host.scpi import Block, Context, Identity, Instrument
+from lxi_host.hislip import HislipServer
+from lxi_host.scpi import Block, Context, Identity, Instrument, Questionable
 
 
 @pytest.fixture
@@ -18,4 +20,17 @@ def instrument() -> Instrument:
         await asyncio.sleep(0.2)
         return "late"
 
+    @instrument.command("*TRG")
+    async def trigger(context: Context) -> None:
+        instrument.questionable.set(Questionable.VOLTAGE, True)
+
     return instrument
+
+
+@pytest.fixture
+async def hislip_port(instrument: Instrument) -> AsyncIterator[int]:
+    """The port where the instrument uses HiSLIP."""
+    server = HislipServer({"hislip0": instrument}, "127.0.0.1", 0)
+    await server.start()
+    yield server.port
+    await server.close()
