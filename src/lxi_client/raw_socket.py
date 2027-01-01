@@ -35,8 +35,9 @@ async def connect_socket(
 class SocketConnection(Connection):
     """A connection from connect_socket().
 
-    Nothing shows to which query an answer belongs. So if a query is cancelled, for example by a
-    timeout, the connection is closed. Otherwise, the next query could get the old answer.
+    Nothing shows to which query an answer belongs. So after a query was cancelled, for example by a
+    timeout, all other queries raise an OSError, because they could get the old answer. Messages
+    without an answer can still be sent, for example to switch an output off.
     """
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -53,19 +54,16 @@ class SocketConnection(Connection):
     @override
     async def query_bytes(self, message: str | bytes) -> bytes:
         async with self._lock:
+            if self._was_cancelled:
+                raise ConnectionAbortedError("There are no more answers, as a query was cancelled")
             try:
                 await self._send(message)
                 return await self._read_answer()
             except asyncio.CancelledError:
                 self._was_cancelled = True
                 raise
-            finally:
-                if self._was_cancelled:
-                    self._writer.transport.abort()
 
     async def _send(self, message: str | bytes) -> None:
-        if self._was_cancelled:
-            raise ConnectionAbortedError("The connection was closed, because a query was cancelled")
         if self._writer.is_closing():
             raise ConnectionAbortedError("The connection is closed")
         self._writer.write(encode(message))

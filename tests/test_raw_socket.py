@@ -107,13 +107,21 @@ async def test_several_tasks(port: int) -> None:
     assert (late, zero, one) == ("late", "0", "1")
 
 
-async def test_cancelled_query(port: int) -> None:
-    async with connect_socket(HOST, port) as device:
+async def test_cancelled_query() -> None:
+    received: asyncio.Queue[bytes] = asyncio.Queue()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while line := await reader.readline():
+            received.put_nowait(line)
+
+    async with fake_device(serve) as port, connect_socket(HOST, port) as device:
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.05):
                 await device.query("WAIT?")
         with pytest.raises(ConnectionAbortedError, match="cancelled"):
             await device.query("*OPC?")
+        await device.write("OUTPut OFF")
+        assert [await received.get(), await received.get()] == [b"WAIT?\n", b"OUTPut OFF\n"]
 
 
 async def test_cancelled_before_its_turn(port: int) -> None:
