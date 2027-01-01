@@ -1,5 +1,7 @@
 import asyncio
 import contextlib
+import socket
+from asyncio.trsock import TransportSocket
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 
@@ -159,3 +161,14 @@ async def test_close_without_reader(monkeypatch: pytest.MonkeyPatch) -> None:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(0.05):
                     await device.write(bytes(50_000_000))
+
+
+async def test_lost_device(port: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The system has to ask a silent device whether it is still there."""
+    options: list[tuple[int, int, int]] = []
+    monkeypatch.setattr(TransportSocket, "setsockopt", lambda _, *option: options.append(option))
+    monkeypatch.delattr(socket, "TCP_USER_TIMEOUT", raising=False)
+    async with connect_socket(HOST, port):
+        pass
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in options
+    assert (socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3) in options

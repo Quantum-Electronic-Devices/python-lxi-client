@@ -32,6 +32,9 @@ _ANSWER_IS_COMPLETE = 4
 # because they can't overtake each other.
 _WAIT = 1000
 _CLOSE_TIMEOUT = 2
+# How often to read the status while waiting for a service request, because the request or the whole
+# device can get lost. The system needs 25 seconds to notice that the device is gone.
+_POLL_INTERVAL = 30
 # The longest part of an answer that the device may send at once
 _MAX_PART = 1 << 20
 # Every device accepts parts of this size
@@ -222,7 +225,9 @@ class Vxi11Connection(InstrumentConnection):
             self._polling = None
             if status & _REQUESTS_SERVICE:
                 return status
-            await self._interrupts.wait()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_POLL_INTERVAL):
+                    await self._interrupts.wait()
 
     async def _enable_service_requests(self) -> None:
         address, port = await self._interrupts.start(self._this_host)
