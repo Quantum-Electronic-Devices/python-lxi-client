@@ -29,8 +29,8 @@ async def discover_vxi11(
     """Search for instruments with VXI-11, for example for those that are too old for mDNS.
 
     Yields an iterator that returns the address of each one when it answers. The name of the
-    instrument in the address is always inst0. The iterator ends after this number of seconds, or
-    never if it is None.
+    instrument in the address is always inst0. The iterator stops waiting after this number of
+    seconds and ends, or never if it is None, like that of discover().
 
     The search uses all network interfaces, or only those with these IPv4 addresses. IPv6 has no
     broadcast, so it can't be used here.

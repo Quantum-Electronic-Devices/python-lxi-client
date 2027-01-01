@@ -50,8 +50,9 @@ async def discover(
 ) -> AsyncGenerator[AsyncIterator[FoundDevice]]:
     """Search for instruments. Yields an iterator that returns each one when it is found.
 
-    The iterator ends after this number of seconds, or never if it is None. A device can come a
-    second time, with more addresses, if some of its answers are late.
+    The iterator stops waiting after this number of seconds and ends, or never if it is None. This
+    does not interrupt the body of a loop, and everything found until then is still returned. A
+    device can come a second time, with more addresses, if some of its answers are late.
 
     The search uses IPv4 and IPv6 on all network interfaces, or only those with these IP addresses.
     """
