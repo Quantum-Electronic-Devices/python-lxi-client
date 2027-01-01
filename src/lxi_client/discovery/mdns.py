@@ -1,7 +1,4 @@
-"""Finds instruments in the network with mDNS (LXI Device Specification 1.6.2, chapter 10).
-
-This module needs ifaddr and zeroconf, which come with the extra "discovery".
-"""
+"""Finds instruments in the network with mDNS (LXI Device Specification 1.6.2, chapter 10)."""
 
 import asyncio
 import ipaddress
@@ -14,7 +11,8 @@ import ifaddr
 from zeroconf import DNSQuestionType, ServiceListener, Zeroconf
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
-from .addresses import Address, HislipAddress, SocketAddress, Vxi11Address
+from ..addresses import Address, HislipAddress, SocketAddress, Vxi11Address
+from ._iteration import find_end, iterate_until
 
 _LXI = "_lxi._tcp.local."
 # The services of an instrument, in the order in which a program should prefer them
@@ -57,8 +55,7 @@ async def discover(
 
     The search uses IPv4 and IPv6 on all network interfaces, or only those with these IP addresses.
     """
-    loop = asyncio.get_running_loop()
-    end = None if duration is None else loop.time() + duration
+    end = find_end(duration)
     own = _find_interfaces() if interfaces is None else interfaces
     ipv6 = [interface for interface in own if isinstance(interface, int) or ":" in interface]
     ipv4 = [interface for interface in own if interface not in ipv6]
@@ -72,7 +69,7 @@ async def discover(
                 zeroconf.zeroconf, _TYPES, listener=search, question_type=DNSQuestionType.QM
             )
             await stack.enter_async_context(browser)
-        yield search.iterate(end)
+        yield iterate_until(end, search.find_next)
 
 
 class _Search(ServiceListener):
@@ -103,17 +100,7 @@ class _Search(ServiceListener):
     def remove_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         """The device can have been returned already."""
 
-    async def iterate(self, end: float | None) -> AsyncGenerator[FoundDevice]:
-        while True:
-            try:
-                # Devices that are known at the end are still returned
-                async with asyncio.timeout_at(end):
-                    device = await self._find_next()
-            except TimeoutError:
-                return
-            yield device
-
-    async def _find_next(self) -> FoundDevice:
+    async def find_next(self) -> FoundDevice:
         while True:
             name, time = await self._queue.get()
             if (delay := time - self._loop.time()) > 0:

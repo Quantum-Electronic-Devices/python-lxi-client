@@ -7,6 +7,9 @@ import ifaddr
 import pytest
 from ifaddr import IP, Adapter
 from lxi_host.discovery import Announcement, Service, identity_entries
+from lxi_host.scpi import Instrument
+from lxi_host.vxi11 import Vxi11Server
+from servers import HOST, running
 from zeroconf import (  # type: ignore[attr-defined]  # some are missing in __all__
     DNSOutgoing,
     DNSPointer,
@@ -16,7 +19,9 @@ from zeroconf.asyncio import AsyncZeroconf
 from zeroconf.const import _CLASS_IN, _FLAGS_AA, _FLAGS_QR_RESPONSE, _TYPE_PTR
 
 from lxi_client import HislipAddress, SocketAddress, Vxi11Address
-from lxi_client.discovery import FoundDevice, _find_interfaces, discover
+from lxi_client.discovery import FoundDevice, discover, discover_vxi11
+from lxi_client.discovery.mdns import _find_interfaces
+from lxi_client.discovery.vxi11 import _find_networks, _Search
 
 # Everything stays inside this computer. Each device has its own loopback address, because answers
 # sent to a shared address reach only one of the devices.
@@ -130,3 +135,33 @@ async def announce_ghost() -> None:
     async with AsyncZeroconf(["127.0.0.4"], ip_version=IPVersion.V4Only) as zeroconf:
         await zeroconf.zeroconf.async_wait_for_start()
         zeroconf.zeroconf.async_send(message)
+
+
+async def test_discover_vxi11(instrument: Instrument, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = Vxi11Server({"inst0": instrument}, HOST, port_mapper_port=0)
+    async with running(server):
+        assert server.port_mapper is not None
+        port = server.port_mapper.udp_port
+        monkeypatch.setattr("lxi_client.discovery.vxi11.PORT_MAPPER_PORT", port)
+        # The broadcast address of this network would only reach servers that listen everywhere
+        monkeypatch.setattr("lxi_client.discovery.vxi11._find_networks", lambda _: [(HOST, HOST)])
+        monkeypatch.setattr("lxi_client.discovery.vxi11._INTERVAL", 0.1)
+        async with discover_vxi11(0.3) as devices:
+            assert [device async for device in devices] == [Vxi11Address(HOST)]
+
+
+async def test_no_vxi11() -> None:
+    """Nobody answers, or something else."""
+    search = _Search()
+    search.datagram_received(b"", ("192.0.2.1", 111))
+    async with discover_vxi11(0.1, interfaces=[HOST]) as devices:
+        assert [device async for device in devices] == []
+    assert search.found.empty()
+
+
+def test_find_networks(monkeypatch: pytest.MonkeyPatch) -> None:
+    ips = [IP("192.0.2.130", 25, "a"), IP(("2001:db8::1", 0, 0), 64, "a"), IP("10.1.2.3", 8, "a")]
+    monkeypatch.setattr("ifaddr.get_adapters", lambda: [Adapter("a", "a", ips)])
+    networks = [("192.0.2.130", "192.0.2.255"), ("10.1.2.3", "10.255.255.255")]
+    assert _find_networks(None) == networks
+    assert _find_networks(["10.1.2.3"]) == networks[1:]

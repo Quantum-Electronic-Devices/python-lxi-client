@@ -100,17 +100,11 @@ class ProgramConnection:
         if self._writer.is_closing():
             raise ConnectionAbortedError("The connection is closed")
         call_id = next(self._ids) & 0xFFFFFFFF
-        # The zeros mean that this is a call, and at the end that there is no login
-        header = struct.pack(
-            "!10I", call_id, 0, _RPC_VERSION, *self._program, procedure, 0, 0, 0, 0
-        )
-        length = len(header) + len(arguments)
+        call = pack_call(call_id, self._program, procedure, arguments)
         try:
-            self._writer.write(struct.pack("!I", _IS_LAST | length) + header + arguments)
+            self._writer.write(struct.pack("!I", _IS_LAST | len(call)) + call)
             await self._writer.drain()
-            reply = Results(await read_record(self._reader))
-            if (reply.read_number(), reply.read_number()) != (call_id, _IS_REPLY):
-                raise ConnectionAbortedError("The device has answered something else")
+            return open_reply(await read_record(self._reader), call_id)
         except asyncio.IncompleteReadError:
             if self._writer.is_closing():
                 raise ConnectionAbortedError("The connection is closed") from None
@@ -119,14 +113,27 @@ class ProgramConnection:
         except OSError:
             self._writer.transport.abort()
             raise
-        if reply.read_number() != 0:
-            raise DeviceError("The device refuses the call")
-        # Nothing is known about the identity of the device
-        reply.read_number()
-        reply.read_bytes()
-        if reply.read_number() != 0:
-            raise DeviceError("The device does not support this")
-        return reply
+
+
+def pack_call(call_id: int, program: Program, procedure: int, arguments: bytes) -> bytes:
+    # The zeros mean that this is a call, and at the end that there is no login
+    header = struct.pack("!10I", call_id, 0, _RPC_VERSION, *program, procedure, 0, 0, 0, 0)
+    return header + arguments
+
+
+def open_reply(reply: bytes, call_id: int) -> Results:
+    """Return the results of a call. Raises a DeviceError if there are none."""
+    results = Results(reply)
+    if (results.read_number(), results.read_number()) != (call_id, _IS_REPLY):
+        raise ConnectionAbortedError("The device has answered something else")
+    if results.read_number() != 0:
+        raise DeviceError("The device refuses the call")
+    # Nothing is known about the identity of the device
+    results.read_number()
+    results.read_bytes()
+    if results.read_number() != 0:
+        raise DeviceError("The device does not support this")
+    return results
 
 
 async def read_record(reader: asyncio.StreamReader) -> bytes:

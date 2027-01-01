@@ -157,6 +157,9 @@ async with discover() as devices:
 
 The search ends after 3 seconds. `discover(duration=None)` never ends.
 
+Older instruments don't support mDNS. `discover_vxi11()` finds those with VXI-11 in the same way, but only
+returns their addresses.
+
 ## Development
 
 CI tests Linux and Windows.

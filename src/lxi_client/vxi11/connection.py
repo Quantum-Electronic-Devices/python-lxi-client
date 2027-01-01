@@ -13,13 +13,13 @@ from ..connection import DeviceError, InstrumentConnection, encode
 from .interrupts import INTERRUPT, InterruptListener
 from .rpc import Program, ProgramConnection, Results, connect_program
 
-_PORT_MAPPER = Program(100000, 2)
-_PORT_MAPPER_PORT = 111
-_GET_PORT = 3
-_TCP = 6
+PORT_MAPPER = Program(100000, 2)
+PORT_MAPPER_PORT = 111
+GET_PORT = 3
+TCP = 6
 _MAX_PORT = 0xFFFF
 
-_CORE = Program(0x0607AF, 1)
+CORE = Program(0x0607AF, 1)
 # The way that the device uses to call this computer
 _INTERRUPT_OVER_TCP = 0
 # The flags of a call
@@ -88,10 +88,10 @@ async def connect_vxi11(
     async with AsyncExitStack() as stack:
         try:
             if port is None:
-                async with limit_connecting(host, _PORT_MAPPER_PORT, connect_timeout):
+                async with limit_connecting(host, PORT_MAPPER_PORT, connect_timeout):
                     port = await _find_port(host)
             async with limit_connecting(host, port, end - loop.time()):
-                program = await stack.enter_async_context(connect_program(host, port, _CORE))
+                program = await stack.enter_async_context(connect_program(host, port, CORE))
                 connection = await stack.enter_async_context(_create_link(program, device))
         except DeviceError as error:
             raise ConnectionRefusedError(str(error)) from None
@@ -100,8 +100,8 @@ async def connect_vxi11(
 
 async def _find_port(host: str) -> int:
     """Ask the port mapper of the device."""
-    async with connect_program(host, _PORT_MAPPER_PORT, _PORT_MAPPER) as port_mapper:
-        port = (await port_mapper.call(_GET_PORT, *_CORE, _TCP, 0)).read_number()
+    async with connect_program(host, PORT_MAPPER_PORT, PORT_MAPPER) as port_mapper:
+        port = (await port_mapper.call(GET_PORT, *CORE, TCP, 0)).read_number()
     if not 0 < port <= _MAX_PORT:
         raise DeviceError("The device does not support VXI-11")
     return port
