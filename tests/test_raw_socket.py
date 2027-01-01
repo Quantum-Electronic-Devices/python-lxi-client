@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 
@@ -160,7 +161,9 @@ async def test_close_without_reader(monkeypatch: pytest.MonkeyPatch) -> None:
         await asyncio.sleep(10)
         writer.close()
 
-    async with fake_device(serve) as port, connect_socket(HOST, port) as device:
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.05):
-                await device.write(bytes(50_000_000))
+    async with fake_device(serve) as port, asyncio.timeout(1):
+        async with connect_socket(HOST, port) as device:
+            # Windows takes everything at once, and Linux waits for the device
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await device.write(bytes(50_000_000))
