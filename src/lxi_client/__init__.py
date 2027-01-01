@@ -5,6 +5,7 @@ from .addresses import Address, HislipAddress, SocketAddress, Vxi11Address, pars
 from .connection import Connection, DeviceError, InstrumentConnection
 from .hislip import HislipConnection, connect_hislip
 from .raw_socket import SocketConnection, connect_socket
+from .tls import Tls
 
 __all__ = [
     "Address",
@@ -15,6 +16,7 @@ __all__ = [
     "InstrumentConnection",
     "SocketAddress",
     "SocketConnection",
+    "Tls",
     "Vxi11Address",
     "connect",
     "connect_hislip",

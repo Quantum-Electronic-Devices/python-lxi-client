@@ -11,6 +11,7 @@ from typing import NamedTuple, override
 from .._streams import limit_connecting, open_stream
 from ..addresses import HISLIP_PORT
 from ..connection import DeviceError, InstrumentConnection, encode
+from ..tls import Tls
 from .messages import HEADER_SIZE, Channel, Message, MessageType
 
 # Major and minor version
@@ -20,6 +21,10 @@ _VENDOR = int.from_bytes(b"XX")
 # The control code of the messages that tell the mode of the connection
 _OVERLAPPED = 1
 _ENCRYPTION_IS_REQUIRED = 0b110
+# The control code of AsyncInitializeResponse
+_CAN_ENCRYPT = 1
+# The control code of AsyncStartTLSResponse
+_TLS_SUCCESS = 1
 # The control codes of AsyncRemoteLocalControl
 _LOCAL = 2
 _REMOTE = 3
@@ -48,9 +53,13 @@ async def connect_hislip(
     sub_address: str = "hislip0",
     port: int = HISLIP_PORT,
     *,
+    tls: Tls | None = None,
     connect_timeout: float = 10,
 ) -> AsyncGenerator["HislipConnection"]:
     """Connect to an instrument, and close the connection at the end of the block.
+
+    With tls, the connection is encrypted or fails. Without it, this only happens if the device
+    requires it. Its certificate has to be signed by an authority that the computer trusts then.
 
     Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
     """
@@ -65,13 +74,17 @@ async def connect_hislip(
                 ),
                 MessageType.INITIALIZE_RESPONSE,
             )
-            if initialization.control_code & _ENCRYPTION_IS_REQUIRED:
-                raise NotImplementedError("The device requires encryption")
+            if tls is None and initialization.control_code & _ENCRYPTION_IS_REQUIRED:
+                tls = Tls()
             asynchronous = Channel(*await stack.enter_async_context(open_stream(host, port)))
-            await asynchronous.ask(
+            response = await asynchronous.ask(
                 Message(MessageType.ASYNC_INITIALIZE, parameter=initialization.parameter & 0xFFFF),
                 MessageType.ASYNC_INITIALIZE_RESPONSE,
             )
+            if tls is not None:
+                if not response.control_code & _CAN_ENCRYPT:
+                    raise ConnectionRefusedError("The device can't encrypt the connection")
+                await _encrypt(synchronous, asynchronous, host, tls)
             response = await asynchronous.ask(
                 Message(
                     MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE, payload=_MAX_PART.to_bytes(8, "big")
@@ -86,6 +99,23 @@ async def connect_hislip(
                 # Only a device clear can change the mode
                 await connection.clear()
         yield connection
+
+
+async def _encrypt(synchronous: Channel, asynchronous: Channel, host: str, tls: Tls) -> None:
+    """Encrypt both channels, one after the other. Nothing else may have been sent before."""
+    context = tls.create_context()
+    request = Message(
+        MessageType.ASYNC_START_TLS,
+        # The numbers of the last messages that were sent and received
+        parameter=_BEFORE_FIRST_ID,
+        payload=_BEFORE_FIRST_ID.to_bytes(4, "big"),
+    )
+    response = await asynchronous.ask(request, MessageType.ASYNC_START_TLS_RESPONSE)
+    if response.control_code != _TLS_SUCCESS:
+        raise ConnectionRefusedError("The device can't encrypt the connection now")
+    await asynchronous.start_tls(context, host, tls)
+    synchronous.write(Message(MessageType.START_TLS))
+    await synchronous.start_tls(context, host, tls)
 
 
 class _Request(NamedTuple):

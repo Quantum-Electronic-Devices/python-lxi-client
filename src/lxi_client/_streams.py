@@ -2,8 +2,11 @@
 
 import asyncio
 import contextlib
+import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+
+from .tls import Tls, get_server_name
 
 _CLOSE_TIMEOUT = 2
 
@@ -20,11 +23,18 @@ async def limit_connecting(host: str, port: int, seconds: float) -> AsyncGenerat
 
 @asynccontextmanager
 async def open_stream(
-    host: str, port: int
+    host: str, port: int, tls: Tls | None = None
 ) -> AsyncGenerator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
     """Connect, and close the connection at the end of the block. Raises an OSError."""
-    reader, writer = await asyncio.open_connection(host, port)
+    if tls is None:
+        reader, writer = await asyncio.open_connection(host, port)
+    else:
+        reader, writer = await asyncio.open_connection(
+            host, port, ssl=tls.create_context(), server_hostname=get_server_name(host)
+        )
     try:
+        if tls is not None:
+            check_certificate(writer, tls)
         yield reader, writer
     finally:
         try:
@@ -36,3 +46,9 @@ async def open_stream(
                     await writer.wait_closed()
         finally:
             writer.transport.abort()
+
+
+def check_certificate(writer: asyncio.StreamWriter, tls: Tls) -> None:
+    """Raises an OSError if the device has the wrong certificate."""
+    connection: ssl.SSLObject = writer.get_extra_info("ssl_object")
+    tls.check(connection)

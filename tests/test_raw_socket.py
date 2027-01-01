@@ -5,18 +5,15 @@ from contextlib import asynccontextmanager
 
 import pytest
 from lxi_host.scpi import Instrument, TcpServer
+from servers import HOST, running
 
 from lxi_client import SocketAddress, Vxi11Address, connect, connect_socket
-
-HOST = "127.0.0.1"
 
 
 @pytest.fixture
 async def port(instrument: Instrument) -> AsyncIterator[int]:
-    server = TcpServer(instrument, HOST, 0, max_message_length=1 << 20)
-    await server.start()
-    yield server.port
-    await server.close()
+    async with running(TcpServer(instrument, HOST, 0, max_message_length=1 << 20)) as port:
+        yield port
 
 
 @asynccontextmanager

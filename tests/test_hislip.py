@@ -4,7 +4,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import pytest
-from fake_hislip import FIRST_ID, HOST, FakeHislip, fake_hislip
+from fake_hislip import FIRST_ID, FakeHislip, fake_hislip
+from servers import HOST
 
 from lxi_client import DeviceError, connect, connect_hislip
 from lxi_client.hislip.messages import Message, MessageType
@@ -191,7 +192,6 @@ async def test_lost_connection() -> None:
         (b"SSH-2.0-OpenSSH_10.0\r\n", ConnectionAbortedError, "does not use HiSLIP"),
         (Message(MessageType.ERROR, payload=b"no"), ConnectionRefusedError, "refuses .*: no"),
         (Message(MessageType.DATA), ConnectionAbortedError, "too early"),
-        (Message(MessageType.INITIALIZE_RESPONSE, 2), NotImplementedError, "encryption"),
     ],
 )
 async def test_refused_connection(response: Message, error: type[Exception], text: str) -> None:

@@ -9,6 +9,7 @@ from typing import override
 from ._streams import limit_connecting, open_stream
 from .addresses import SCPI_PORT
 from .connection import Connection, encode
+from .tls import Tls
 
 # A string, or the start of a block of binary data such as #15Hello. 1 is the number of digits in
 # the length 5. Blocks without a length (#0) end at the first newline, like all other answers.
@@ -17,15 +18,17 @@ _STRING_OR_BLOCK = re.compile(rb'"[^"\n]*"|(?<![^\x00-\x20,(])#([1-9])')
 
 @asynccontextmanager
 async def connect_socket(
-    host: str, port: int = SCPI_PORT, *, connect_timeout: float = 10
+    host: str, port: int = SCPI_PORT, *, tls: Tls | None = None, connect_timeout: float = 10
 ) -> AsyncGenerator["SocketConnection"]:
     """Connect to an instrument, and close the connection at the end of the block.
+
+    With tls, the connection is encrypted. Devices usually have another port for it.
 
     Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
     """
     async with AsyncExitStack() as stack:
         async with limit_connecting(host, port, connect_timeout):
-            reader, writer = await stack.enter_async_context(open_stream(host, port))
+            reader, writer = await stack.enter_async_context(open_stream(host, port, tls))
         yield SocketConnection(reader, writer)
 
 

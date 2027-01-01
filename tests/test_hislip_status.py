@@ -2,7 +2,8 @@ import asyncio
 import logging
 
 import pytest
-from fake_hislip import FIRST_ID, HOST, FakeHislip, fake_hislip
+from fake_hislip import FIRST_ID, FakeHislip, fake_hislip
+from servers import HOST
 
 from lxi_client import DeviceError, connect_hislip
 from lxi_client.hislip.messages import Message, MessageType

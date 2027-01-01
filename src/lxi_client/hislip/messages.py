@@ -1,9 +1,13 @@
 """The messages of HiSLIP and their format on the network (IVI-6.1, chapter 2)."""
 
 import asyncio
+import ssl
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
+
+from .._streams import check_certificate
+from ..tls import Tls, get_server_name
 
 _PROLOGUE = b"HS"
 # Prologue, message type, control code, message parameter and payload length
@@ -36,6 +40,9 @@ class MessageType(IntEnum):
     ASYNC_STATUS_QUERY = 21
     ASYNC_STATUS_RESPONSE = 22
     ASYNC_DEVICE_CLEAR_ACKNOWLEDGE = 23
+    START_TLS = 28
+    ASYNC_START_TLS = 29
+    ASYNC_START_TLS_RESPONSE = 30
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,11 @@ class Channel:
         if answer.type != answer_type:
             raise ConnectionAbortedError(f"The device sent message {answer.type} too early")
         return answer
+
+    async def start_tls(self, context: ssl.SSLContext, host: str, tls: Tls) -> None:
+        """Encrypt everything from now on. Raises an OSError if this fails."""
+        await self._writer.start_tls(context, server_hostname=get_server_name(host))
+        check_certificate(self._writer, tls)
 
     def abort(self) -> None:
         """Close the connection at once."""
