@@ -10,6 +10,7 @@ from typing import override
 
 from .._streams import limit_connecting
 from ..connection import DeviceError, InstrumentConnection, encode
+from .interrupts import INTERRUPT, InterruptListener
 from .rpc import Program, ProgramConnection, Results, connect_program
 
 _PORT_MAPPER = Program(100000, 2)
@@ -19,6 +20,8 @@ _TCP = 6
 _MAX_PORT = 0xFFFF
 
 _CORE = Program(0x0607AF, 1)
+# The way that the device uses to call this computer
+_INTERRUPT_OVER_TCP = 0
 # The flags of a call
 _WAIT_FOR_LOCK = 1
 _IS_END = 8
@@ -33,6 +36,8 @@ _CLOSE_TIMEOUT = 2
 _MAX_PART = 1 << 20
 # Every device accepts parts of this size
 _MIN_PART = 1024
+# The bit of the status byte for a service request
+_REQUESTS_SERVICE = 0x40
 
 _LOCKED_BY_OTHER = 11
 _TIMEOUT = 15
@@ -41,7 +46,7 @@ _ERRORS = {
     3: "The device does not have such an instrument",
     4: "The device has closed the link",
     5: "Wrong parameter",
-    6: "There is no channel for service requests",
+    6: "The device can't connect to this computer, which service requests need",
     8: "The device does not support this",
     9: "The device has no capacity left",
     12: "The connection does not have the lock",
@@ -63,7 +68,9 @@ class _Procedure(IntEnum):
     LOCAL = 17
     LOCK = 18
     UNLOCK = 19
+    ENABLE_SERVICE_REQUESTS = 20
     DESTROY_LINK = 23
+    CREATE_INTERRUPT_CHANNEL = 25
 
 
 @asynccontextmanager
@@ -114,9 +121,11 @@ async def _create_link(
     # The port to abort calls
     results.read_number()
     max_part = max(results.read_number(), _MIN_PART)
+    connection = Vxi11Connection(program, link, max_part)
     try:
-        yield Vxi11Connection(program, link, max_part)
+        yield connection
     finally:
+        await connection.end()
         # Otherwise, the device closes the link when it notices the end of the connection
         if not program.is_busy:
             with contextlib.suppress(OSError, DeviceError):
@@ -145,6 +154,14 @@ class Vxi11Connection(InstrumentConnection):
         """Whether the last message was sent only in part, or its answer can still come."""
         self._clears = 0
         self._is_locked = False
+        self._this_host, device = program.hosts
+        self._interrupts = InterruptListener(device)
+        self._enabling: asyncio.Task[None] | None = None
+        self._polling: asyncio.Task[int] | None = None
+
+    async def end(self) -> None:
+        """Stop to wait for service requests."""
+        await self._interrupts.close()
 
     @override
     async def write(self, message: str | bytes) -> None:
@@ -179,7 +196,43 @@ class Vxi11Connection(InstrumentConnection):
 
     @override
     async def wait_for_service_request(self) -> int:
-        raise NotImplementedError("Service requests are not supported with VXI-11 yet")
+        """Wait until the instrument wants something (SRQ), and return its status byte.
+
+        The device needs a connection to this computer for it, on any free port. The first call
+        opens it. Raises a DeviceError if that is not possible, for example because of a firewall.
+
+        Don't call read_status() in the meantime, because this resets the bit for the request.
+        """
+        # If this is cancelled, the next call gets the results
+        if self._enabling is None:
+            self._enabling = self._background.start(self._enable_service_requests())
+        try:
+            await asyncio.shield(self._enabling)
+        except (OSError, DeviceError):
+            self._enabling = None
+            raise
+        while True:
+            if self._polling is None:
+                self._polling = self._background.start(self.read_status())
+            try:
+                status = await asyncio.shield(self._polling)
+            except (OSError, DeviceError):
+                self._polling = None
+                raise
+            self._polling = None
+            if status & _REQUESTS_SERVICE:
+                return status
+            await self._interrupts.wait()
+
+    async def _enable_service_requests(self) -> None:
+        address, port = await self._interrupts.start(self._this_host)
+        results = await self._program.call(
+            _Procedure.CREATE_INTERRUPT_CHANNEL, address, port, *INTERRUPT, _INTERRUPT_OVER_TCP
+        )
+        if error := results.read_number():
+            raise DeviceError(_describe(error))
+        # The device sends the data with each request. Here, there is only one link to ask for.
+        await self._call(_Procedure.ENABLE_SERVICE_REQUESTS, 1, data=b"SRQ")
 
     @override
     async def clear(self) -> None:

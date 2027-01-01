@@ -114,7 +114,7 @@ Instead of a password, the client can have a certificate. Use `Tls` with `certif
 
 ### Status and service requests
 
-HiSLIP and VXI-11 can do more than send commands. Service requests need HiSLIP so far:
+HiSLIP and VXI-11 can do more than send commands:
 
 ```python
 async with connect_hislip("192.168.1.2") as device:
