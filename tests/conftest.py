@@ -2,8 +2,10 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
+import trustme
 from lxi_host.hislip import HislipServer
 from lxi_host.scpi import Block, Context, Identity, Instrument, Questionable
+from servers import HOST, Files, running
 
 
 @pytest.fixture
@@ -24,13 +26,30 @@ def instrument() -> Instrument:
     async def trigger(context: Context) -> None:
         instrument.questionable.set(Questionable.VOLTAGE, True)
 
+    @instrument.command("USER?")
+    async def get_user(context: Context) -> str:
+        return str(context.user)
+
     return instrument
 
 
 @pytest.fixture
 async def hislip_port(instrument: Instrument) -> AsyncIterator[int]:
     """The port where the instrument uses HiSLIP."""
-    server = HislipServer({"hislip0": instrument}, "127.0.0.1", 0)
-    await server.start()
-    yield server.port
-    await server.close()
+    async with running(HislipServer({"hislip0": instrument}, HOST, 0)) as port:
+        yield port
+
+
+@pytest.fixture(scope="session")
+def files(tmp_path_factory: pytest.TempPathFactory) -> Files:
+    folder = tmp_path_factory.mktemp("certificates")
+    authority = trustme.CA()
+    device = authority.issue_cert(HOST)
+    client = authority.issue_cert("client.local", common_name="alice")
+    files = Files(*(folder / name for name in Files._fields))
+    authority.cert_pem.write_to_path(files.authority)
+    device.cert_chain_pems[0].write_to_path(files.device)
+    device.private_key_pem.write_to_path(files.device_key)
+    client.cert_chain_pems[0].write_to_path(files.client)
+    client.private_key_pem.write_to_path(files.client_key)
+    return files

@@ -4,9 +4,10 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 
+from servers import HOST
+
 from lxi_client.hislip.messages import Channel, Message, MessageType
 
-HOST = "127.0.0.1"
 FIRST_ID = 0xFFFFFF00
 _VERSION = 0x0200
 _SESSION = 7
@@ -31,12 +32,16 @@ class FakeHislip:
 
 @asynccontextmanager
 async def fake_hislip(
-    script: Callable[[FakeHislip], Coroutine[None, None, None]],
+    script: Callable[[FakeHislip], Coroutine[None, None, None]] | None,
     *,
     control_code: int = 0,
+    prepare: Callable[[Channel, Channel], Coroutine[None, None, None]] | None = None,
     max_part: int = 1 << 20,
 ) -> AsyncGenerator[int]:
     """Start a device for one client. It runs the script once the client is connected.
+
+    What is in prepare happens before that, directly after the initialization. Without a script, the
+    client is never connected.
 
     Yields the port. An error in the script, such as a failed assertion, is raised at the end.
     """
@@ -53,7 +58,11 @@ async def fake_hislip(
         )
         asynchronous = await channels.get()
         assert (await asynchronous.receive()).parameter == _SESSION
-        asynchronous.write(Message(MessageType.ASYNC_INITIALIZE_RESPONSE))
+        asynchronous.write(Message(MessageType.ASYNC_INITIALIZE_RESPONSE, 1))
+        if prepare is not None:
+            await prepare(synchronous, asynchronous)
+        if script is None:
+            return
         await asynchronous.receive()
         size = (max_part + 16).to_bytes(8, "big")
         asynchronous.write(Message(MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE_RESPONSE, payload=size))

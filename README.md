@@ -60,6 +60,26 @@ any more then, because the next query could get the old answer. Connect again in
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
 
+### Encryption
+
+HiSLIP and raw sockets can be encrypted with TLS:
+
+```python
+from pathlib import Path
+
+from lxi_client import Tls, connect
+
+tls = Tls(authority=Path("authority.crt"))
+async with connect("TCPIP::device.local::hislip0::INSTR", tls=tls) as device:
+    ...
+```
+
+With `tls`, the connection is either encrypted or fails. `Tls()` is for a device with a certificate that
+the computer trusts already. Many devices create their own certificate. Then compare its SHA-256
+fingerprint once, for example in a browser, and use `Tls(fingerprint="12:AB:...")`.
+
+If the device asks for a certificate of the client, add `certificate` and `key`.
+
 ### Status and service requests
 
 HiSLIP can do more than send commands:
