@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import pytest
 from lxi_host.scpi import Instrument, TcpServer
 
-from lxi_client import HislipAddress, SocketAddress, connect, connect_socket
+from lxi_client import SocketAddress, Vxi11Address, connect, connect_socket
 
 HOST = "127.0.0.1"
 
@@ -60,7 +60,7 @@ async def test_connect(port: int, as_text: bool) -> None:
 
 async def test_connect_with_other_protocol() -> None:
     with pytest.raises(NotImplementedError):
-        connect(HislipAddress(HOST))
+        connect(Vxi11Address(HOST))
 
 
 async def test_end_of_block(port: int) -> None:

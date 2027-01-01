@@ -3,10 +3,10 @@
 import asyncio
 import re
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import override
 
-from ._streams import close_stream, open_stream
+from ._streams import limit_connecting, open_stream
 from .addresses import SCPI_PORT
 from .connection import Connection, encode
 
@@ -23,11 +23,10 @@ async def connect_socket(
 
     Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
     """
-    reader, writer = await open_stream(host, port, connect_timeout)
-    try:
+    async with AsyncExitStack() as stack:
+        async with limit_connecting(host, port, connect_timeout):
+            reader, writer = await stack.enter_async_context(open_stream(host, port))
         yield SocketConnection(reader, writer)
-    finally:
-        await close_stream(writer)
 
 
 class SocketConnection(Connection):

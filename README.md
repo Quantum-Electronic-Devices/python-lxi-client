@@ -6,8 +6,8 @@
 
 # python-lxi-client
 
-An asyncio client for LXI instruments. It is at an early stage and only supports raw SCPI sockets so
-far. HiSLIP and VXI-11 will follow.
+An asyncio client for LXI instruments. It is at an early stage and supports HiSLIP and raw SCPI sockets
+so far. VXI-11 will follow.
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
@@ -36,7 +36,7 @@ from lxi_client import connect
 
 
 async def main():
-    async with connect("TCPIP::192.168.1.2::5025::SOCKET") as device:
+    async with connect("TCPIP::192.168.1.2::hislip0::INSTR") as device:
         await device.write("SOURce:VOLTage 2")
         async with asyncio.timeout(5):
             print(await device.query("MEASure:VOLTage?"))
@@ -45,11 +45,17 @@ async def main():
 asyncio.run(main())
 ```
 
-The address is the one that VISA uses. The connection is closed at the end of the `async with` block.
+The address is the one that VISA uses, and selects the protocol:
 
-An instrument does not answer a query that it does not understand, so use `asyncio.timeout()`. A raw
-socket can't be used any more after a query was cancelled, for example by a timeout, because the next
-query could get the old answer. Connect again then.
+- `TCPIP::192.168.1.2::hislip0::INSTR` for HiSLIP
+- `TCPIP::192.168.1.2::5025::SOCKET` for a raw socket
+
+`connect_hislip("192.168.1.2")` and `connect_socket("192.168.1.2")` do the same without such an address.
+The connection is closed at the end of the `async with` block.
+
+An instrument does not answer a query that it does not understand, so use `asyncio.timeout()`. After a
+query was cancelled, for example by a timeout, HiSLIP drops the old answer. A raw socket can't be used
+any more then, because the next query could get the old answer. Connect again in this case.
 
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
