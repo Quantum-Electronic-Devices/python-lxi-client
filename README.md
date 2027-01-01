@@ -58,8 +58,8 @@ same without such an address.
 The connection is closed at the end of the `async with` block.
 
 An instrument does not answer a query that it does not understand, so use `asyncio.timeout()`. After a
-query was cancelled, for example by a timeout, HiSLIP and VXI-11 drop the old answer. A raw socket can't
-be used any more then, because the next query could get the old answer. Connect again in this case.
+query was cancelled, for example by a timeout, HiSLIP and VXI-11 drop the old answer. A raw socket
+can only send commands then, because the next query could get the old answer. Connect again in this case.
 
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.

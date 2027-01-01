@@ -1,11 +1,13 @@
 """SCPI over a raw TCP connection: each line is a message, and each answer is a line."""
 
 import asyncio
+import contextlib
 import re
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import override
 
+from ._background import Background
 from ._streams import limit_connecting, open_stream
 from .addresses import SCPI_PORT
 from .connection import Connection, encode
@@ -14,6 +16,11 @@ from .tls import Tls
 # A string, or the start of a block of binary data such as #15Hello. 1 is the number of digits in
 # the length 5. Blocks without a length (#0) end at the first newline, like all other answers.
 _STRING_OR_BLOCK = re.compile(rb'"[^"\n]*"|(?<![^\x00-\x20,(])#([1-9])')
+
+# How many bytes of an old answer to keep in memory until they are dropped
+_MAX_PART = 1 << 16
+# How long a device may need at the end to receive a command that came after a cancelled query
+_DELIVERY_TIMEOUT = 2
 
 
 @asynccontextmanager
@@ -28,48 +35,80 @@ async def connect_socket(
     """
     async with AsyncExitStack() as stack:
         async with limit_connecting(host, port, connect_timeout):
+            # It waits for its task, which ends when the stream is closed
+            background = await stack.enter_async_context(Background())
             reader, writer = await stack.enter_async_context(open_stream(host, port, tls))
-        yield SocketConnection(reader, writer)
+        connection = SocketConnection(reader, writer, background)
+        try:
+            yield connection
+        finally:
+            await connection.end()
 
 
 class SocketConnection(Connection):
     """A connection from connect_socket().
 
-    Nothing shows to which query an answer belongs. So if a query is cancelled, for example by a
-    timeout, the connection is closed. Otherwise, the next query could get the old answer.
+    Nothing shows to which query an answer belongs. So after a query was cancelled, for example by a
+    timeout, all other queries raise an OSError, because they could get the old answer. Messages
+    without an answer can still be sent, for example to switch an output off. The end of the block
+    then waits up to 2 seconds for the device to receive them.
     """
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, background: Background
+    ) -> None:
         self._reader = reader
         self._writer = writer
+        self._background = background
         self._lock = asyncio.Lock()
-        self._was_cancelled = False
+        self._dropping: asyncio.Task[None] | None = None
+        """Drops all answers after a query was cancelled."""
+        self._is_delivering = False
+        """Whether a command was sent since then."""
+
+    async def end(self) -> None:
+        """Let the device receive the last command, even if it is still sending an old answer.
+
+        If the connection was closed immediately, the device could lose the command.
+        """
+        if self._dropping is None or not self._is_delivering:
+            return
+        with contextlib.suppress(OSError, TimeoutError):
+            if self._writer.can_write_eof():
+                # The device closes the connection when it has received everything
+                self._writer.write_eof()
+            async with asyncio.timeout(_DELIVERY_TIMEOUT):
+                await asyncio.shield(self._dropping)
 
     @override
     async def write(self, message: str | bytes) -> None:
         async with self._lock:
+            self._is_delivering = self._dropping is not None
             await self._send(message)
 
     @override
     async def query_bytes(self, message: str | bytes) -> bytes:
         async with self._lock:
+            if self._dropping is not None:
+                raise ConnectionAbortedError("There are no more answers, as a query was cancelled")
             try:
                 await self._send(message)
                 return await self._read_answer()
             except asyncio.CancelledError:
-                self._was_cancelled = True
+                self._dropping = self._background.start(self._drop_answers())
                 raise
-            finally:
-                if self._was_cancelled:
-                    self._writer.transport.abort()
 
     async def _send(self, message: str | bytes) -> None:
-        if self._was_cancelled:
-            raise ConnectionAbortedError("The connection was closed, because a query was cancelled")
         if self._writer.is_closing():
             raise ConnectionAbortedError("The connection is closed")
         self._writer.write(encode(message))
         await self._writer.drain()
+
+    async def _drop_answers(self) -> None:
+        """Otherwise, the device can get stuck with a long answer and ignore all commands."""
+        while await self._reader.read(_MAX_PART):
+            pass
+        self._writer.transport.abort()
 
     async def _read_answer(self) -> bytes:
         answer = bytearray()
