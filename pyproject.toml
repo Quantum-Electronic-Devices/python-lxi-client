@@ -19,7 +19,7 @@ classifiers = [
 
 [project.optional-dependencies]
 # For lxi_client.discovery
-discovery = ["zeroconf>=0.140"]
+discovery = ["ifaddr>=0.2", "zeroconf>=0.140"]
 
 [project.urls]
 Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-client"

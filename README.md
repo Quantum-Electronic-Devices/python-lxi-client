@@ -141,7 +141,7 @@ With HiSLIP, all clients that use the same `device.lock(shared_key="rack 1")` ca
 
 ### Discovery
 
-`discover()` searches the network for instruments with mDNS:
+`discover()` searches the network for instruments with mDNS, over IPv4 and IPv6:
 
 ```python
 from lxi_client import connect
