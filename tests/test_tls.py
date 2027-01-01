@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import ssl
 from collections.abc import AsyncIterator
@@ -8,7 +9,7 @@ import pytest
 from fake_hislip import fake_hislip
 from lxi_host.client_certificates import ClientCertificates
 from lxi_host.hislip import HislipServer
-from lxi_host.scpi import Instrument, TcpServer
+from lxi_host.scpi import Instrument, Questionable, TcpServer
 from servers import HOST, Files, running
 
 from lxi_client import HislipAddress, SocketAddress, Tls, connect, connect_hislip
@@ -52,6 +53,23 @@ async def test_authority(address: Address, files: Files) -> None:
     block = b"#6500000" + bytes(500_000)
     async with connect(address, tls=Tls(files.authority)) as device:
         assert await device.query_bytes(b"ECHO:DATA? " + block) == block
+
+
+@pytest.mark.parametrize("address", ["socket"], indirect=True)
+async def test_command_after_cancelled_query(
+    address: Address, files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With TLS, the device can't see that there are no more commands."""
+    monkeypatch.setattr("lxi_client.raw_socket._DELIVERY_TIMEOUT", 0.5)
+    tls = Tls(files.authority)
+    async with connect(address, tls=tls) as device:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.query("WAIT?")
+        await device.write("*TRG")
+    async with connect(address, tls=tls) as device:
+        condition = await device.query_number("STATus:QUEStionable:CONDition?")
+    assert condition == Questionable.VOLTAGE
 
 
 @pytest.mark.parametrize("separator", ["", ":"])

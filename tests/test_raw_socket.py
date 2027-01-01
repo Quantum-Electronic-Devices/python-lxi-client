@@ -124,6 +124,33 @@ async def test_cancelled_query() -> None:
         assert [await received.get(), await received.get()] == [b"WAIT?\n", b"OUTPut OFF\n"]
 
 
+async def test_cancelled_long_answer() -> None:
+    """A device that can't receive anything until it has sent its answer."""
+    received: list[bytes] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while line := await reader.readline():
+            received.append(line)
+            if line == b"CURVe?\n":
+                await asyncio.sleep(0.1)
+                writer.write(bytes(30_000_000))
+                await writer.drain()
+        writer.close()
+
+    def find_tasks() -> list[asyncio.Task[object]]:
+        return [task for task in asyncio.all_tasks() if "_drop_answers" in repr(task)]
+
+    async with fake_device(serve) as port:
+        async with connect_socket(HOST, port) as device:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await device.query("CURVe?")
+            await device.write("OUTPut OFF")
+            assert len(find_tasks()) == 1
+        assert received == [b"CURVe?\n", b"OUTPut OFF\n"]
+        assert not find_tasks()
+
+
 async def test_cancelled_before_its_turn(port: int) -> None:
     async with connect_socket(HOST, port) as device:
         first = asyncio.create_task(device.query("WAIT?"))
