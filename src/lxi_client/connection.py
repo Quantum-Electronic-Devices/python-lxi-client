@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
+from contextlib import AbstractAsyncContextManager
 
 
 class DeviceError(Exception):
@@ -59,6 +60,15 @@ class InstrumentConnection(Connection):
         """Drop everything that the instrument has not done yet, and its answers (device clear).
 
         A query that is running raises a DeviceError.
+        """
+
+    @abstractmethod
+    def lock(self, *, max_wait: float = 10) -> AbstractAsyncContextManager[None]:
+        """Keep all other clients away from the instrument until the end of the block.
+
+        Raises a TimeoutError if another client still has the lock after this number of seconds.
+        The tasks that share this connection share its lock too. Raises a DeviceError if the
+        connection has the lock already.
         """
 
     @abstractmethod

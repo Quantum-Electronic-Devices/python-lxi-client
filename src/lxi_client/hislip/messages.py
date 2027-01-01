@@ -16,6 +16,8 @@ class MessageType(IntEnum):
     INITIALIZE_RESPONSE = 1
     FATAL_ERROR = 2
     ERROR = 3
+    ASYNC_LOCK = 4
+    ASYNC_LOCK_RESPONSE = 5
     DATA = 6
     DATA_END = 7
     DEVICE_CLEAR_COMPLETE = 8

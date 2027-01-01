@@ -76,6 +76,15 @@ async with connect_hislip("192.168.1.2") as device:
         ...
 ```
 
+### Locks
+
+```python
+async with connect_hislip("192.168.1.2") as device, device.lock():
+    ...  # no other client can use the instrument here
+```
+
+With `device.lock(shared_key="rack 1")`, all clients that use the same key can have the lock together.
+
 ## Development
 
 CI tests Linux and Windows.
