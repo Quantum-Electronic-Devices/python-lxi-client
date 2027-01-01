@@ -1,11 +1,12 @@
 """A HiSLIP client."""
 
 import asyncio
+import contextlib
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import override
+from typing import NamedTuple, override
 
 from .._streams import limit_connecting, open_stream
 from ..addresses import HISLIP_PORT
@@ -23,6 +24,12 @@ _ENCRYPTION_IS_REQUIRED = 0b110
 _LOCAL = 2
 _REMOTE = 3
 _REMOTE_WITH_LOCKED_PANEL = 5
+# The control codes of AsyncLock and AsyncLockResponse
+_RELEASE = 0
+_REQUEST = 1
+_LOCK_FAILED = 0
+_LOCK_SUCCESS = 1
+_MAX_LOCK_TIMEOUT = 0xFFFFFFFF
 
 _FIRST_ID = 0xFFFFFF00
 # Stands for the last message before the first one
@@ -81,6 +88,21 @@ async def connect_hislip(
         yield connection
 
 
+class _Request(NamedTuple):
+    """Something that waits for an answer on the asynchronous channel."""
+
+    answer_type: MessageType
+    answer: asyncio.Future[Message]
+
+    def is_for_lock(self) -> bool:
+        return self.answer_type == MessageType.ASYNC_LOCK_RESPONSE
+
+    def fail(self, error: Exception) -> None:
+        # If it is done, it was cancelled
+        if not self.answer.done():
+            self.answer.set_exception(error)
+
+
 class HislipConnection(InstrumentConnection):
     """A connection from connect_hislip().
 
@@ -125,9 +147,12 @@ class HislipConnection(InstrumentConnection):
         self._clearing: asyncio.Task[None] | None = None
         self._clear_acknowledgement: asyncio.Future[Message] | None = None
 
-        self._requests: deque[tuple[MessageType, asyncio.Future[Message]]] = deque()
+        self._requests: deque[_Request] = deque()
         """What waits for an answer on the asynchronous channel, oldest first."""
         self._service_requests: asyncio.Queue[int] = asyncio.Queue()
+        self._lock_exchange = asyncio.Lock()
+        self._tasks: set[asyncio.Task[object]] = set()
+        """What has to be completed, even if nobody waits for it any more."""
 
     @asynccontextmanager
     async def run(self) -> AsyncGenerator[None]:
@@ -142,9 +167,20 @@ class HislipConnection(InstrumentConnection):
             self._end("The connection is closed")
             for task in tasks:
                 task.cancel()
-            if self._clearing is not None:
-                tasks.append(self._clearing)
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, *self._tasks, return_exceptions=True)
+
+    def _start[T](self, coroutine: Coroutine[None, None, T]) -> asyncio.Task[T]:
+        """Run something that must not stop if the task that waits for it is cancelled."""
+        task = asyncio.create_task(coroutine)
+        self._tasks.add(task)
+
+        def finish(task: asyncio.Task[T]) -> None:
+            self._tasks.discard(task)
+            # Otherwise, Python complains if nobody has waited for an error
+            task.exception()
+
+        task.add_done_callback(finish)
+        return task
 
     @override
     async def write(self, message: str | bytes) -> None:
@@ -192,6 +228,50 @@ class HislipConnection(InstrumentConnection):
         return status
 
     @override
+    @asynccontextmanager
+    async def lock(self, *, shared_key: str = "", max_wait: float = 10) -> AsyncGenerator[None]:
+        """Keep other clients away from the instrument until the end of the block.
+
+        With a key, all clients that use the same key can have the lock at the same time. One of
+        them can also get the lock without a key, which keeps out the others.
+
+        Raises a TimeoutError if another client still has the lock after this number of seconds.
+        The tasks that share this connection share its lock too. Raises a DeviceError if the
+        connection has the lock already.
+        """
+        timeout = int(min(max_wait * 1000, _MAX_LOCK_TIMEOUT))
+        message = Message(MessageType.ASYNC_LOCK, _REQUEST, timeout, shared_key.encode("ascii"))
+        request = self._start(self._change_lock(message))
+        try:
+            result = await asyncio.shield(request)
+        except asyncio.CancelledError:
+            # The device can still give the lock to this connection
+            self._start(self._release_late(request))
+            raise
+        if result == _LOCK_FAILED:
+            raise TimeoutError("Another client has locked the instrument")
+        if result != _LOCK_SUCCESS:
+            raise DeviceError("The connection has this lock already")
+        try:
+            yield
+        finally:
+            await asyncio.shield(self._start(self._release()))
+
+    async def _release_late(self, request: asyncio.Task[int]) -> None:
+        if await request == _LOCK_SUCCESS:
+            await self._release()
+
+    async def _release(self) -> None:
+        # The lock is gone too if the connection is lost or the device was cleared
+        with contextlib.suppress(OSError, DeviceError):
+            # The device waits until it has carried out the last message
+            await self._change_lock(Message(MessageType.ASYNC_LOCK, _RELEASE, self._last_id))
+
+    async def _change_lock(self, message: Message) -> int:
+        async with self._lock_exchange:
+            return (await self._request(message, MessageType.ASYNC_LOCK_RESPONSE)).control_code
+
+    @override
     async def go_to_remote(self, *, lock_panel: bool = False) -> None:
         await self._control_panel(_REMOTE_WITH_LOCKED_PANEL if lock_panel else _REMOTE)
 
@@ -207,8 +287,7 @@ class HislipConnection(InstrumentConnection):
     async def clear(self) -> None:
         self._check_open()
         if self._clearing is None or self._clearing.done():
-            self._clearing = asyncio.create_task(self._clear())
-        # It has to be completed, even if nobody waits for it any more
+            self._clearing = self._start(self._clear())
         await asyncio.shield(self._clearing)
 
     async def _clear(self) -> None:
@@ -238,7 +317,7 @@ class HislipConnection(InstrumentConnection):
         self._check_open()
         answer: asyncio.Future[Message] = asyncio.get_running_loop().create_future()
         # It stays there if this is cancelled, because the answer still comes
-        self._requests.append((answer_type, answer))
+        self._requests.append(_Request(answer_type, answer))
         self._asynchronous.write(message)
         return await answer
 
@@ -314,26 +393,37 @@ class HislipConnection(InstrumentConnection):
                 self._count_interruption(-1)
             case MessageType.ASYNC_SERVICE_REQUEST:
                 self._service_requests.put_nowait(message.control_code)
+            case MessageType.ERROR:
+                return self._receive_error(message)
             case _:
                 return self._receive_response(message)
         return True
 
     def _receive_response(self, message: Message) -> bool:
         """Give the message to the one who waits for it. Return False if there is no one."""
-        is_error = message.type == MessageType.ERROR
         for request in self._requests:
-            answer_type, answer = request
-            if is_error or message.type == answer_type:
-                self._requests.remove(request)
-                # If it is done, it was cancelled
-                if answer.done():
-                    pass
-                elif is_error:
-                    answer.set_exception(DeviceError(message.text))
-                else:
-                    answer.set_result(message)
-                return True
-        return False
+            if message.type == request.answer_type:
+                break
+        else:
+            return False
+        if message.type == MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE:
+            # The device drops the requests for locks that came before
+            while self._requests[0] is not request:
+                self._requests.popleft().fail(DeviceError("The device was cleared"))
+        self._requests.remove(request)
+        if not request.answer.done():
+            request.answer.set_result(message)
+        return True
+
+    def _receive_error(self, message: Message) -> bool:
+        """The device does not say what the error belongs to. Return False if there is nothing."""
+        # Only the answers to the requests for locks can take long
+        request = min(self._requests, key=_Request.is_for_lock, default=None)
+        if request is None:
+            return False
+        self._requests.remove(request)
+        request.fail(DeviceError(message.text))
+        return True
 
     def _receive_answer(self, message: Message) -> None:
         is_end = message.type == MessageType.DATA_END
@@ -364,7 +454,8 @@ class HislipConnection(InstrumentConnection):
         self._closed_because = self._closed_because or reason
         self._may_send.set()
         self._service_requests.shutdown()
-        answers = [answer for _, answer in self._requests]
-        for answer in (self._answer, self._clear_acknowledgement, *answers):
+        for request in self._requests:
+            request.fail(ConnectionAbortedError(reason))
+        for answer in (self._answer, self._clear_acknowledgement):
             if answer is not None and not answer.done():
                 answer.set_exception(ConnectionAbortedError(reason))
