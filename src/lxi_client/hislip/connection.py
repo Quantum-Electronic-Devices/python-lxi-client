@@ -4,10 +4,11 @@ import asyncio
 import contextlib
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import NamedTuple, override
 
+from .._background import Background
 from .._streams import limit_connecting, open_stream
 from ..addresses import HISLIP_PORT
 from ..connection import DeviceError, InstrumentConnection, encode
@@ -214,36 +215,22 @@ class HislipConnection(InstrumentConnection):
         """What waits for an answer on the asynchronous channel, oldest first."""
         self._service_requests: asyncio.Queue[int] = asyncio.Queue()
         self._lock_exchange = asyncio.Lock()
-        self._tasks: set[asyncio.Task[object]] = set()
-        """What has to be completed, even if nobody waits for it any more."""
+        self._background = Background()
 
     @asynccontextmanager
     async def run(self) -> AsyncGenerator[None]:
         """Receive messages until the end of the block."""
-        tasks = [
-            asyncio.create_task(self._receive_from(self._synchronous)),
-            asyncio.create_task(self._receive_from(self._asynchronous)),
-        ]
-        try:
-            yield
-        finally:
-            self._end("The connection is closed")
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, *self._tasks, return_exceptions=True)
-
-    def _start[T](self, coroutine: Coroutine[None, None, T]) -> asyncio.Task[T]:
-        """Run something that must not stop if the task that waits for it is cancelled."""
-        task = asyncio.create_task(coroutine)
-        self._tasks.add(task)
-
-        def finish(task: asyncio.Task[T]) -> None:
-            self._tasks.discard(task)
-            # Otherwise, Python complains if nobody has waited for an error
-            task.exception()
-
-        task.add_done_callback(finish)
-        return task
+        async with self._background:
+            tasks = [
+                self._background.start(self._receive_from(channel))
+                for channel in (self._synchronous, self._asynchronous)
+            ]
+            try:
+                yield
+            finally:
+                self._end("The connection is closed")
+                for task in tasks:
+                    task.cancel()
 
     @override
     async def write(self, message: str | bytes) -> None:
@@ -304,12 +291,12 @@ class HislipConnection(InstrumentConnection):
         """
         timeout = int(min(max_wait * 1000, _MAX_LOCK_TIMEOUT))
         message = Message(MessageType.ASYNC_LOCK, _REQUEST, timeout, shared_key.encode("ascii"))
-        request = self._start(self._change_lock(message))
+        request = self._background.start(self._change_lock(message))
         try:
             result = await asyncio.shield(request)
         except asyncio.CancelledError:
             # The device can still give the lock to this connection
-            self._start(self._release_late(request))
+            self._background.start(self._release_late(request))
             raise
         if result == _LOCK_FAILED:
             raise TimeoutError("Another client has locked the instrument")
@@ -318,7 +305,7 @@ class HislipConnection(InstrumentConnection):
         try:
             yield
         finally:
-            await asyncio.shield(self._start(self._release()))
+            await asyncio.shield(self._background.start(self._release()))
 
     async def _release_late(self, request: asyncio.Task[int]) -> None:
         if await request == _LOCK_SUCCESS:
@@ -350,7 +337,7 @@ class HislipConnection(InstrumentConnection):
     async def clear(self) -> None:
         self._check_open()
         if self._clearing is None or self._clearing.done():
-            self._clearing = self._start(self._clear())
+            self._clearing = self._background.start(self._clear())
         await asyncio.shield(self._clearing)
 
     async def _clear(self) -> None:

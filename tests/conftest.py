@@ -6,6 +6,7 @@ import pytest
 import trustme
 from lxi_host.hislip import HislipServer
 from lxi_host.scpi import Block, Context, Identity, Instrument, Questionable
+from lxi_host.vxi11 import Vxi11Server
 from servers import HOST, Files, running
 
 
@@ -58,3 +59,11 @@ def files(tmp_path_factory: pytest.TempPathFactory) -> Files:
     client.cert_chain_pems[0].write_to_path(files.client)
     client.private_key_pem.write_to_path(files.client_key)
     return files
+
+
+@pytest.fixture
+async def vxi11_port(instrument: Instrument) -> AsyncIterator[int]:
+    """The port where the instrument uses VXI-11, without a port mapper."""
+    server = Vxi11Server({"inst0": instrument}, HOST, 0, port_mapper_port=None)
+    async with running(server) as port:
+        yield port
