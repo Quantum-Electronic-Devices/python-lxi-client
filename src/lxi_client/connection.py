@@ -4,9 +4,20 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager
 
+from .scpi import ErrorEntry, parse_block, parse_error, parse_number, parse_numbers
+
 
 class DeviceError(Exception):
     """The device refuses what the program wants. The connection can still be used."""
+
+
+class ScpiError(DeviceError):
+    """There were errors in the error queue of the instrument."""
+
+    def __init__(self, errors: list[ErrorEntry]) -> None:
+        super().__init__("; ".join(f"{error.code}, {error.text}" for error in errors))
+        self.errors = errors
+        """The oldest comes first."""
 
 
 class Connection(ABC):
@@ -30,6 +41,50 @@ class Connection(ABC):
     async def query(self, message: str | bytes) -> str:
         """Send a message and return its answer, without the white space around it."""
         return (await self.query_bytes(message)).decode("latin-1").strip()
+
+    async def query_number(self, message: str | bytes) -> float:
+        """Send a message and return the number in its answer.
+
+        SCPI has special numbers for infinity and for "not a number". They become math.inf and
+        math.nan. Raises a ValueError if the answer is not a number.
+        """
+        return parse_number(await self.query(message))
+
+    async def query_numbers(
+        self, message: str | bytes, data_format: str | None = None
+    ) -> list[float]:
+        """Send a message and return the numbers in its answer.
+
+        Without a data format, they are text with commas in between. Otherwise, they are a block of
+        binary data, and the format is the one of a single number in the module struct:
+
+        - ">f" for FORMat REAL,32
+        - ">d" for FORMat REAL,64
+        - ">h" for FORMat INTeger,16
+
+        With "<" instead of ">", the low byte comes first (FORMat:BORDer SWAPped). Raises a
+        ValueError if the answer has another format.
+        """
+        return parse_numbers(await self.query_bytes(message), data_format)
+
+    async def query_block(self, message: str | bytes) -> bytes:
+        """Send a message and return the binary data in its answer.
+
+        Raises a ValueError if the answer is not a block such as #15Hello.
+        """
+        return parse_block(await self.query_bytes(message))
+
+    async def check_errors(self) -> None:
+        """Empty the error queue of the instrument. Raises a ScpiError if there was an error.
+
+        Commands don't have an answer, so this is how to find out that one was wrong. After a
+        cancelled query, the queue can have the error -410.
+        """
+        errors: list[ErrorEntry] = []
+        while (error := parse_error(await self.query("SYSTem:ERRor?"))).code != 0:
+            errors.append(error)
+        if errors:
+            raise ScpiError(errors)
 
 
 class InstrumentConnection(Connection):

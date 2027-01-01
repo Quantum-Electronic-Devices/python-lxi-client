@@ -1,4 +1,5 @@
 import asyncio
+import math
 from collections.abc import AsyncIterator
 
 import pytest
@@ -25,6 +26,10 @@ def instrument() -> Instrument:
     @instrument.command("*TRG")
     async def trigger(context: Context) -> None:
         instrument.questionable.set(Questionable.VOLTAGE, True)
+
+    @instrument.command("TRACe?")
+    async def get_trace(context: Context) -> str | bytes:
+        return context.format.encode([1.5, -2, 1e-3, math.inf])
 
     @instrument.command("USER?")
     async def get_user(context: Context) -> str:

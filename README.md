@@ -60,6 +60,24 @@ any more then, because the next query could get the old answer. Connect again in
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
 
+### Data of instruments
+
+```python
+voltage = await device.query_number("MEASure:VOLTage?")
+await device.write("FORMat REAL,32")
+trace = await device.query_numbers("TRACe:DATA?", ">f")
+image = await device.query_block("HCOPy:SDUMp:DATA?")
+await device.write(b"TRACe:DATA " + create_block(data))
+await device.check_errors()
+```
+
+`">f"` is the format of one number in the module
+[struct](https://docs.python.org/3/library/struct.html#format-strings). Without it, the answer is a list
+in text form.
+
+Commands don't have an answer. `check_errors()` raises a `ScpiError` if the error queue of the instrument
+is not empty.
+
 ### Encryption
 
 HiSLIP and raw sockets can be encrypted with TLS:
