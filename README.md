@@ -6,8 +6,8 @@
 
 # python-lxi-client
 
-An asyncio client for LXI instruments. It is at an early stage and supports HiSLIP and raw SCPI sockets
-so far. VXI-11 will follow.
+An asyncio client for LXI instruments. It supports HiSLIP, VXI-11 and raw SCPI sockets, and is at an
+early stage.
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
@@ -48,14 +48,16 @@ asyncio.run(main())
 The address is the one that VISA uses, and selects the protocol:
 
 - `TCPIP::192.168.1.2::hislip0::INSTR` for HiSLIP
+- `TCPIP::192.168.1.2::INSTR` for VXI-11
 - `TCPIP::192.168.1.2::5025::SOCKET` for a raw socket
 
-`connect_hislip("192.168.1.2")` and `connect_socket("192.168.1.2")` do the same without such an address.
+`connect_hislip("192.168.1.2")`, `connect_vxi11("192.168.1.2")` and `connect_socket("192.168.1.2")` do the
+same without such an address.
 The connection is closed at the end of the `async with` block.
 
 An instrument does not answer a query that it does not understand, so use `asyncio.timeout()`. After a
-query was cancelled, for example by a timeout, HiSLIP drops the old answer. A raw socket can't be used
-any more then, because the next query could get the old answer. Connect again in this case.
+query was cancelled, for example by a timeout, HiSLIP and VXI-11 drop the old answer. A raw socket can't
+be used any more then, because the next query could get the old answer. Connect again in this case.
 
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
@@ -112,7 +114,7 @@ Instead of a password, the client can have a certificate. Use `Tls` with `certif
 
 ### Status and service requests
 
-HiSLIP can do more than send commands:
+HiSLIP and VXI-11 can do more than send commands. Service requests need HiSLIP so far:
 
 ```python
 async with connect_hislip("192.168.1.2") as device:
@@ -133,7 +135,7 @@ async with connect_hislip("192.168.1.2") as device, device.lock():
     ...  # no other client can use the instrument here
 ```
 
-With `device.lock(shared_key="rack 1")`, all clients that use the same key can have the lock together.
+With HiSLIP, all clients that use the same `device.lock(shared_key="rack 1")` can have the lock together.
 
 ## Development
 

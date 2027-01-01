@@ -7,7 +7,7 @@ import pytest
 from lxi_host.scpi import Instrument, TcpServer
 from servers import HOST, running
 
-from lxi_client import SocketAddress, Vxi11Address, connect, connect_socket
+from lxi_client import SocketAddress, connect, connect_socket
 
 
 @pytest.fixture
@@ -53,11 +53,6 @@ async def test_connect(port: int, as_text: bool) -> None:
         assert await device.query("*IDN?") == "Maker,Model 1,42,1.0"
         await device.write("*ESE 5\n")
         assert await device.query(b"*ESE?") == "5"
-
-
-async def test_connect_with_other_protocol() -> None:
-    with pytest.raises(NotImplementedError):
-        connect(Vxi11Address(HOST))
 
 
 async def test_end_of_block(port: int) -> None:

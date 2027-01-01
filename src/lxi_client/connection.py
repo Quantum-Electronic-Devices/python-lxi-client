@@ -90,7 +90,7 @@ class Connection(ABC):
 class InstrumentConnection(Connection):
     """A connection with HiSLIP or VXI-11, which can do more than send messages.
 
-    These calls don't wait for a query that is running, with the exception of trigger().
+    With the exception of trigger(), these calls don't wait for the end of a query that is running.
     """
 
     @abstractmethod
