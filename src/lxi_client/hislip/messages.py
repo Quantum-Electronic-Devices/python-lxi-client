@@ -43,6 +43,11 @@ class MessageType(IntEnum):
     START_TLS = 28
     ASYNC_START_TLS = 29
     ASYNC_START_TLS_RESPONSE = 30
+    GET_SASL_MECHANISM_LIST = 34
+    GET_SASL_MECHANISM_LIST_RESPONSE = 35
+    AUTHENTICATION_START = 36
+    AUTHENTICATION_EXCHANGE = 37
+    AUTHENTICATION_RESULT = 38
 
 
 @dataclass(frozen=True)
@@ -100,13 +105,19 @@ class Channel:
             raise ConnectionResetError(f"The device has closed the connection: {message.text}")
         return message
 
-    async def ask(self, message: Message, answer_type: MessageType) -> Message:
+    @property
+    def certificate(self) -> bytes | None:
+        """The certificate of the device, after start_tls()."""
+        connection: ssl.SSLObject = self._writer.get_extra_info("ssl_object")
+        return connection.getpeercert(True)
+
+    async def ask(self, message: Message, *answer_types: MessageType) -> Message:
         """Send a message and return its answer. Only for a channel that nobody else reads."""
         self.write(message)
         answer = await self.receive()
         if answer.type == MessageType.ERROR:
             raise ConnectionRefusedError(f"The device refuses the connection: {answer.text}")
-        if answer.type != answer_type:
+        if answer.type not in answer_types:
             raise ConnectionAbortedError(f"The device sent message {answer.type} too early")
         return answer
 

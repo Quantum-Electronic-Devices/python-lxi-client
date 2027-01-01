@@ -12,6 +12,7 @@ from .._streams import limit_connecting, open_stream
 from ..addresses import HISLIP_PORT
 from ..connection import DeviceError, InstrumentConnection, encode
 from ..tls import Tls
+from .login import Login, LoginError, choose_mechanism
 from .messages import HEADER_SIZE, Channel, Message, MessageType
 
 # Major and minor version
@@ -25,6 +26,8 @@ _ENCRYPTION_IS_REQUIRED = 0b110
 _CAN_ENCRYPT = 1
 # The control code of AsyncStartTLSResponse
 _TLS_SUCCESS = 1
+# The control code of AuthenticationResult
+_LOGIN_SUCCESS = 1
 # The control codes of AsyncRemoteLocalControl
 _LOCAL = 2
 _REMOTE = 3
@@ -54,12 +57,14 @@ async def connect_hislip(
     port: int = HISLIP_PORT,
     *,
     tls: Tls | None = None,
+    login: Login | None = None,
     connect_timeout: float = 10,
 ) -> AsyncGenerator["HislipConnection"]:
     """Connect to an instrument, and close the connection at the end of the block.
 
-    With tls, the connection is encrypted or fails. Without it, this only happens if the device
-    requires it. Its certificate has to be signed by an authority that the computer trusts then.
+    With tls or a login, the connection is encrypted or fails. Without them, this only happens if
+    the device requires it. If there is no tls, the certificate of the device has to be signed by an
+    authority that the computer trusts.
 
     Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
     """
@@ -74,7 +79,8 @@ async def connect_hislip(
                 ),
                 MessageType.INITIALIZE_RESPONSE,
             )
-            if tls is None and initialization.control_code & _ENCRYPTION_IS_REQUIRED:
+            is_required = bool(initialization.control_code & _ENCRYPTION_IS_REQUIRED)
+            if tls is None and (is_required or login is not None):
                 tls = Tls()
             asynchronous = Channel(*await stack.enter_async_context(open_stream(host, port)))
             response = await asynchronous.ask(
@@ -85,6 +91,7 @@ async def connect_hislip(
                 if not response.control_code & _CAN_ENCRYPT:
                     raise ConnectionRefusedError("The device can't encrypt the connection")
                 await _encrypt(synchronous, asynchronous, host, tls)
+                await _log_in(synchronous, login, has_certificate=tls.certificate is not None)
             response = await asynchronous.ask(
                 Message(
                     MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE, payload=_MAX_PART.to_bytes(8, "big")
@@ -116,6 +123,32 @@ async def _encrypt(synchronous: Channel, asynchronous: Channel, host: str, tls: 
     await asynchronous.start_tls(context, host, tls)
     synchronous.write(Message(MessageType.START_TLS))
     await synchronous.start_tls(context, host, tls)
+
+
+async def _log_in(channel: Channel, login: Login | None, *, has_certificate: bool) -> None:
+    """Log in with the best way that the device offers. Raises a LoginError if it refuses."""
+    response = await channel.ask(
+        Message(MessageType.GET_SASL_MECHANISM_LIST), MessageType.GET_SASL_MECHANISM_LIST_RESPONSE
+    )
+    names = response.payload.decode("latin-1").split()
+    mechanism = choose_mechanism(names, login, channel.certificate, has_certificate=has_certificate)
+    if mechanism is None:
+        # If the device needs a login, it says so later
+        return
+    channel.write(Message(MessageType.AUTHENTICATION_START, payload=mechanism.name.encode()))
+    question = b""
+    while True:
+        answer = await channel.ask(
+            Message(MessageType.AUTHENTICATION_EXCHANGE, payload=await mechanism.answer(question)),
+            MessageType.AUTHENTICATION_EXCHANGE,
+            MessageType.AUTHENTICATION_RESULT,
+        )
+        if answer.type == MessageType.AUTHENTICATION_RESULT:
+            break
+        question = answer.payload
+    if answer.control_code != _LOGIN_SUCCESS:
+        raise LoginError(f"The device refuses the login: {answer.text}")
+    mechanism.check(answer.payload)
 
 
 class _Request(NamedTuple):

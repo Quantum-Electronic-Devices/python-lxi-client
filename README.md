@@ -78,7 +78,19 @@ With `tls`, the connection is either encrypted or fails. `Tls()` is for a device
 the computer trusts already. Many devices create their own certificate. Then compare its SHA-256
 fingerprint once, for example in a browser, and use `Tls(fingerprint="12:AB:...")`.
 
-If the device asks for a certificate of the client, add `certificate` and `key`.
+### Login
+
+HiSLIP devices can ask for a user name and a password. They are only sent over an encrypted connection:
+
+```python
+from lxi_client import Login, connect
+
+login = Login("user", "password")
+async with connect("TCPIP::device.local::hislip0::INSTR", login=login) as device:
+    ...
+```
+
+Instead of a password, the client can have a certificate. Use `Tls` with `certificate` and `key` then.
 
 ### Status and service requests
 
