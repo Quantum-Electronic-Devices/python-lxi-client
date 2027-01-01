@@ -25,7 +25,9 @@ early stage.
 
 Python 3.13 or newer:
 
-    python -m pip install git+https://github.com/Quantum-Electronic-Devices/python-lxi-client
+    python -m pip install "lxi-client[discovery] @ git+https://github.com/Quantum-Electronic-Devices/python-lxi-client"
+
+The extra `discovery` is only for the search for instruments.
 
 ## Usage
 
@@ -137,6 +139,24 @@ async with connect_hislip("192.168.1.2") as device, device.lock():
 
 With HiSLIP, all clients that use the same `device.lock(shared_key="rack 1")` can have the lock together.
 
+### Discovery
+
+`discover()` searches the network for instruments with mDNS, over IPv4 and IPv6:
+
+```python
+from lxi_client import connect
+from lxi_client.discovery import discover
+
+async with discover() as devices:
+    async for found in devices:
+        print(found.name, found.manufacturer, found.model, found.serial_number)
+        if found.addresses:
+            async with connect(found.addresses[0]) as device:
+                ...
+```
+
+The search ends after 3 seconds. `discover(duration=None)` never ends.
+
 ## Development
 
 CI tests Linux and Windows.
@@ -153,7 +173,7 @@ does the same for all files, and so does CI.
 dependencies in `pyproject.toml`, or to get newer versions, write the file again with
 [uv](https://docs.astral.sh/uv/):
 
-    uv pip compile pyproject.toml --group build --group lint --group test --universal --python-version 3.13 --generate-hashes --upgrade -o requirements-dev.txt
+    uv pip compile pyproject.toml --extra discovery --group build --group lint --group test --universal --python-version 3.13 --generate-hashes --upgrade -o requirements-dev.txt
 
 ### Release
 
