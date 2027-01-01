@@ -28,6 +28,10 @@ class Connection(ABC):
 
     All methods raise an OSError if the connection is lost. It stays closed then. asyncio.timeout()
     limits how long they wait.
+
+    If the device is gone without closing the connection, for example after a power cut, this is
+    noticed after about 25 seconds. Systems other than Linux can need longer if a message was just
+    sent. On Linux, the connection is also lost if the device doesn't read a message for so long.
     """
 
     @abstractmethod

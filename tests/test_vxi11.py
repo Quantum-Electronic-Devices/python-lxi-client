@@ -257,6 +257,24 @@ async def test_lost_service_requests() -> None:
         assert await device.read_status() == 0
 
 
+async def test_service_request_that_got_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The device does not call this computer, and is gone in the end."""
+    monkeypatch.setattr("lxi_client.vxi11.connection._POLL_INTERVAL", 0.05)
+    statuses = [0, 0, SERVICE_REQUEST, 0]
+
+    async def serve(call: Call) -> bytes | None:
+        if call.procedure == 10:
+            return create_link(call)
+        if call.procedure == 13:
+            return call.reply(pack_unsigned(0, statuses.pop(0))) if statuses else None
+        return call.reply(pack_unsigned(0))
+
+    async with fake_device(serve) as port, connect_vxi11(HOST, port=port) as device:
+        assert await device.wait_for_service_request() == SERVICE_REQUEST
+        with pytest.raises(ConnectionResetError):
+            await device.wait_for_service_request()
+
+
 async def test_wrong_status_after_service_request() -> None:
     async def serve(call: Call) -> bytes:
         return create_link(call) if call.procedure == 10 else call.reply(pack_unsigned(0))

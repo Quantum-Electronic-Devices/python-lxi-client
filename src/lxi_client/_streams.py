@@ -10,12 +10,14 @@ from contextlib import asynccontextmanager
 from .tls import Tls, get_server_name
 
 _CLOSE_TIMEOUT = 2
-# A device that is gone is noticed after 25 seconds. The names are missing on some systems.
+# A device that is gone is noticed after 25 seconds. Not all systems have all of these options.
 _KEEPALIVE_OPTIONS = {
     "TCP_KEEPIDLE": 10,
+    # The name of the first one on macOS
+    "TCP_KEEPALIVE": 10,
     "TCP_KEEPINTVL": 5,
     "TCP_KEEPCNT": 3,
-    # The same for a message that the device has not confirmed, in milliseconds
+    # The same for a message that the device has not confirmed or does not read, in milliseconds
     "TCP_USER_TIMEOUT": 25_000,
 }
 
