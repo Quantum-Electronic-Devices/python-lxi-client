@@ -2,28 +2,37 @@
 
 import asyncio
 import contextlib
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 _CLOSE_TIMEOUT = 2
 
 
-async def open_stream(
-    host: str, port: int, seconds: float
-) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    """Raises a TimeoutError if the device does not answer in time, or another OSError."""
+@asynccontextmanager
+async def limit_connecting(host: str, port: int, seconds: float) -> AsyncGenerator[None]:
+    """Raise a TimeoutError with a helpful text if the block takes longer than this."""
     try:
         async with asyncio.timeout(seconds):
-            return await asyncio.open_connection(host, port)
+            yield
     except TimeoutError:
         raise TimeoutError(f"{host} does not answer on port {port}") from None
 
 
-async def close_stream(writer: asyncio.StreamWriter) -> None:
-    """Send what is left, but do not wait long for a device that does not read it."""
+@asynccontextmanager
+async def open_stream(
+    host: str, port: int
+) -> AsyncGenerator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
+    """Connect, and close the connection at the end of the block. Raises an OSError."""
+    reader, writer = await asyncio.open_connection(host, port)
     try:
-        writer.close()
-        # A lost connection is closed too
-        with contextlib.suppress(OSError):
-            async with asyncio.timeout(_CLOSE_TIMEOUT):
-                await writer.wait_closed()
+        yield reader, writer
     finally:
-        writer.transport.abort()
+        try:
+            writer.close()
+            # A lost connection is closed too
+            with contextlib.suppress(OSError):
+                # Send what is left, but do not wait long for a device that does not read it
+                async with asyncio.timeout(_CLOSE_TIMEOUT):
+                    await writer.wait_closed()
+        finally:
+            writer.transport.abort()

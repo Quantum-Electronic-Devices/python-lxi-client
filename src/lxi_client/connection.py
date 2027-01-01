@@ -3,6 +3,10 @@
 from abc import ABC, abstractmethod
 
 
+class DeviceError(Exception):
+    """The device refuses what the program wants. The connection can still be used."""
+
+
 class Connection(ABC):
     """A connection to an instrument.
 
