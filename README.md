@@ -25,7 +25,7 @@ early stage.
 
 Python 3.13 or newer:
 
-    python -m pip install "lxi-client[discovery] @ git+https://github.com/Quantum-Electronic-Devices/python-lxi-client"
+    python -m pip install "lxi-client[discovery]"
 
 The extra `discovery` is only for the search for instruments.
 
