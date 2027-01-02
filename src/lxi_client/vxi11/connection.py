@@ -196,10 +196,18 @@ class Vxi11Connection(InstrumentConnection):
 
     @override
     async def query_bytes(self, message: str | bytes) -> bytes:
+        return await self._get_answer(self._termination.encode(message))
+
+    @override
+    async def read_bytes(self) -> bytes:
+        return await self._get_answer(b"")
+
+    async def _get_answer(self, data: bytes) -> bytes:
+        """Send the data if there is some, and return the next answer."""
         async with self._exchange:
             await self._prepare()
             self._is_incomplete = True
-            await self._send(self._termination.encode(message))
+            await self._send(data)
             answer = await self._read_answer()
             self._is_incomplete = False
             return self._termination.remove(answer)

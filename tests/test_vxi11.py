@@ -95,6 +95,16 @@ async def test_cancelled_query(vxi11_port: int) -> None:
             assert await device.query("*ESE?") == "0"
 
 
+async def test_read(vxi11_port: int) -> None:
+    async with connect_vxi11(HOST, port=vxi11_port) as device:
+        await device.write("WAIT?")
+        assert await device.read() == "late"
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.read_bytes()
+        assert await device.query("*ESE?") == "0"
+
+
 async def test_cancelled_write(vxi11_port: int) -> None:
     """The message is sent anyway, as with the other protocols."""
     async with connect_vxi11(HOST, port=vxi11_port) as device:

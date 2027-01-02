@@ -140,6 +140,41 @@ async def test_answer_without_query() -> None:
         assert await device.query("B?") == "2"
 
 
+async def test_read() -> None:
+    async def script(device: FakeHislip) -> None:
+        for answer in (b"1\n", b"2\n", b"3\n"):
+            device.answer(await device.expect(b"READ?\n"), answer)
+        await device.expect(b"*CLS\n")
+        # Until the client closes the connection
+        with pytest.raises(OSError):
+            await device.synchronous.receive()
+
+    async with fake_hislip(script) as port, connect_hislip(HOST, port=port) as device:
+        await device.write("READ?")
+        # The answer arrives before someone waits for it, or after that
+        await asyncio.sleep(0.05)
+        assert await device.read() == "1"
+        await device.write("READ?")
+        assert await device.read_bytes() == b"2"
+        await device.write("READ?")
+        await asyncio.sleep(0.05)
+        await device.write("*CLS")
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.read()
+    with pytest.raises(ConnectionAbortedError, match="closed"):
+        await device.read()
+
+
+async def test_read_after_cancelled_query(hislip_port: int) -> None:
+    async with connect_hislip(HOST, port=hislip_port) as device:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.query("WAIT?")
+        assert await device.read() == "late"
+        await device.check_errors()
+
+
 @pytest.mark.parametrize("is_lost", [False, True])
 async def test_interrupted(is_lost: bool) -> None:
     async def script(device: FakeHislip) -> None:

@@ -141,6 +141,28 @@ async def test_several_tasks(port: int) -> None:
     assert (late, zero, one) == ("late", "0", "1")
 
 
+async def test_read() -> None:
+    """A device that sends data on its own, and answers a message later."""
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"1\n2\n")
+        assert await reader.readline() == b"READ?\n"
+        writer.write(b"3\n")
+        await reader.read()
+        writer.close()
+
+    async with fake_device(serve) as port, connect_socket(HOST, port) as device:
+        assert await device.read() == "1"
+        assert await device.read_bytes() == b"2"
+        await device.write("READ?")
+        assert await device.read() == "3"
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await device.read()
+        with pytest.raises(ConnectionAbortedError, match="cancelled"):
+            await device.read()
+
+
 async def test_cancelled_query() -> None:
     received: asyncio.Queue[bytes] = asyncio.Queue()
 

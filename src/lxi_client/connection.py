@@ -42,9 +42,21 @@ class Connection(ABC):
     async def query_bytes(self, message: str | bytes) -> bytes:
         """Send a message and return its answer, without the read termination."""
 
+    @abstractmethod
+    async def read_bytes(self) -> bytes:
+        """Wait for an answer without sending a message, and return it without the read termination.
+
+        It is for the answer to a message from write(), and for instruments that send data on their
+        own. Each answer has to be read before the next query, which could get it otherwise.
+        """
+
+    async def read(self) -> str:
+        """Do the same as read_bytes(), but return text without the white space around it."""
+        return _decode(await self.read_bytes())
+
     async def query(self, message: str | bytes) -> str:
         """Send a message and return its answer, without the white space around it."""
-        return (await self.query_bytes(message)).decode("latin-1").strip()
+        return _decode(await self.query_bytes(message))
 
     async def query_number(self, message: str | bytes) -> float:
         """Send a message and return the number in its answer.
@@ -141,3 +153,7 @@ class InstrumentConnection(Connection):
     @abstractmethod
     async def go_to_local(self) -> None:
         """Enable the front panel."""
+
+
+def _decode(answer: bytes) -> str:
+    return answer.decode("latin-1").strip()

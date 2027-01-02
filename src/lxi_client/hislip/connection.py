@@ -178,8 +178,8 @@ class _Request(NamedTuple):
 class HislipConnection(InstrumentConnection):
     """A connection from connect_hislip().
 
-    If a query is cancelled, for example by a timeout, its answer is dropped when it arrives. The
-    device reports that as the error -410, "Query INTERRUPTED".
+    The next message drops an answer that nobody has read, for example because the query was
+    cancelled by a timeout. The device reports that as the error -410, "Query INTERRUPTED".
     """
 
     # A task reads each of the channels. So answers that nobody waits for any more don't get in the
@@ -209,6 +209,8 @@ class HislipConnection(InstrumentConnection):
         self._last_id = _BEFORE_FIRST_ID
         self._answer: asyncio.Future[bytes] | None = None
         self._answer_parts = bytearray()
+        self._early_answer: bytes | None = None
+        """An answer that arrived while nobody was waiting for one."""
         self._has_new_answer = False
         """Whether the device doesn't know yet that the last answer has arrived."""
 
@@ -257,6 +259,17 @@ class HislipConnection(InstrumentConnection):
     async def query_bytes(self, message: str | bytes) -> bytes:
         async with self._exchange:
             await self._send(self._termination.encode(message))
+            return await self._wait_for_answer()
+
+    @override
+    async def read_bytes(self) -> bytes:
+        async with self._exchange:
+            self._check_open()
+            return await self._wait_for_answer()
+
+    async def _wait_for_answer(self) -> bytes:
+        answer, self._early_answer = self._early_answer, None
+        if answer is None:
             self._answer = asyncio.get_running_loop().create_future()
             try:
                 answer = await self._answer
@@ -265,8 +278,8 @@ class HislipConnection(InstrumentConnection):
                 raise
             finally:
                 self._answer = None
-            self._has_new_answer = True
-            return self._termination.remove(answer)
+        self._has_new_answer = True
+        return self._termination.remove(answer)
 
     @override
     async def trigger(self) -> None:
@@ -371,7 +384,7 @@ class HislipConnection(InstrumentConnection):
             self._next_id = _FIRST_ID
             self._last_id = self._last_answer_id = _BEFORE_FIRST_ID
             self._has_new_answer = self._has_lost_answer = False
-            self._answer_parts.clear()
+            self._drop_answer()
             self._interruptions = 0
         finally:
             self._clear_acknowledgement = None
@@ -393,7 +406,11 @@ class HislipConnection(InstrumentConnection):
             await self.clear()
         await self._may_send.wait()
         self._check_open()
+        self._drop_answer()
+
+    def _drop_answer(self) -> None:
         self._answer_parts.clear()
+        self._early_answer = None
 
     async def _send(self, data: bytes) -> None:
         """Send the whole message. Nothing is sent if this is cancelled."""
@@ -439,7 +456,7 @@ class HislipConnection(InstrumentConnection):
             case MessageType.DATA | MessageType.DATA_END:
                 self._receive_answer(message)
             case MessageType.INTERRUPTED:
-                self._answer_parts.clear()
+                self._drop_answer()
                 self._count_interruption(1)
             case MessageType.DEVICE_CLEAR_ACKNOWLEDGE if self._clear_acknowledgement is not None:
                 self._clear_acknowledgement.set_result(message)
@@ -500,9 +517,12 @@ class HislipConnection(InstrumentConnection):
             return
         self._answer_parts += message.payload
         if is_end:
-            if self._answer is not None and not self._answer.done():
-                self._answer.set_result(bytes(self._answer_parts))
+            answer = bytes(self._answer_parts)
             self._answer_parts.clear()
+            if self._answer is None or self._answer.done():
+                self._early_answer = answer
+            else:
+                self._answer.set_result(answer)
 
     def _count_interruption(self, difference: int) -> None:
         self._interruptions += difference
