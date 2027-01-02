@@ -4,7 +4,7 @@
 
 | Name      |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
 |---------- | -------: | -------: | -------: | -------: | -------: | --------: |
-| **TOTAL** | **1491** |    **0** |  **316** |    **0** | **100%** |           |
+| **TOTAL** | **1524** |    **0** |  **320** |    **0** | **100%** |           |
 
 22 files skipped due to complete coverage.
 
