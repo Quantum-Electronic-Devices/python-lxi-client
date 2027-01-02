@@ -9,13 +9,14 @@ from typing import override
 
 from ._background import Background
 from ._streams import limit_connecting, open_stream
+from ._termination import Termination
 from .addresses import SCPI_PORT
-from .connection import Connection, encode
+from .connection import Connection
 from .tls import Tls
 
 # A string, or the start of a block of binary data such as #15Hello. 1 is the number of digits in
-# the length 5. Blocks without a length (#0) end at the first newline, like all other answers.
-_STRING_OR_BLOCK = re.compile(rb'"[^"\n]*"|(?<![^\x00-\x20,(])#([1-9])')
+# the length 5. Blocks without a length (#0) end like all other answers.
+_STRING_OR_BLOCK = re.compile(rb'"[^"]*"|(?<![^\x00-\x20,(])#([1-9])')
 
 # How many bytes of an old answer to keep in memory until they are dropped
 _MAX_PART = 1 << 16
@@ -25,20 +26,31 @@ _DELIVERY_TIMEOUT = 2
 
 @asynccontextmanager
 async def connect_socket(
-    host: str, port: int = SCPI_PORT, *, tls: Tls | None = None, connect_timeout: float = 10
+    host: str,
+    port: int = SCPI_PORT,
+    *,
+    tls: Tls | None = None,
+    write_termination: str = "\n",
+    read_termination: str = "\n",
+    connect_timeout: float = 10,
 ) -> AsyncGenerator["SocketConnection"]:
     """Connect to an instrument, and close the connection at the end of the block.
 
     With tls, the connection is encrypted. Devices usually have another port for it.
 
-    Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
+    The write termination is added to each message, and the read termination is removed from each
+    answer. Its last character ends the answer, so if it is CR LF, the answer can also end with LF.
+
+    Raises a ValueError if the read termination is empty or has its last character twice, an OSError
+    if the connection is not possible, or a TimeoutError after this number of seconds.
     """
+    termination = Termination(write_termination, read_termination)
     async with AsyncExitStack() as stack:
         async with limit_connecting(host, port, connect_timeout):
             # It waits for its task, which ends when the stream is closed
             background = await stack.enter_async_context(Background())
             reader, writer = await stack.enter_async_context(open_stream(host, port, tls))
-        connection = SocketConnection(reader, writer, background)
+        connection = SocketConnection(reader, writer, background, termination)
         try:
             yield connection
         finally:
@@ -55,11 +67,16 @@ class SocketConnection(Connection):
     """
 
     def __init__(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, background: Background
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        background: Background,
+        termination: Termination,
     ) -> None:
         self._reader = reader
         self._writer = writer
         self._background = background
+        self._termination = termination
         self._lock = asyncio.Lock()
         self._dropping: asyncio.Task[None] | None = None
         """Drops all answers after a query was cancelled."""
@@ -101,7 +118,7 @@ class SocketConnection(Connection):
     async def _send(self, message: str | bytes) -> None:
         if self._writer.is_closing():
             raise ConnectionAbortedError("The connection is closed")
-        self._writer.write(encode(message))
+        self._writer.write(self._termination.encode(message))
         await self._writer.drain()
 
     async def _drop_answers(self) -> None:
@@ -118,8 +135,10 @@ class SocketConnection(Connection):
                 answer += await self._read_line()
                 position = _find_last_block_end(answer, position)
                 if position < len(answer):
-                    return bytes(answer[:-1])
-                # The newline belongs to the block
+                    # The data of a block can end like the termination
+                    rest = self._termination.remove(bytes(answer[position:]))
+                    return bytes(answer[:position]) + rest
+                # The end of the line belongs to the block
                 answer += await self._reader.readexactly(position - len(answer))
         except asyncio.IncompleteReadError:
             self._writer.transport.abort()
@@ -129,7 +148,7 @@ class SocketConnection(Connection):
         line = bytearray()
         while True:
             try:
-                return bytes(line + await self._reader.readuntil(b"\n"))
+                return bytes(line + await self._reader.readuntil(self._termination.last))
             except asyncio.LimitOverrunError as error:
                 # It is longer than the buffer, which is not a problem
                 line += await self._reader.readexactly(error.consumed)

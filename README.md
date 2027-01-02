@@ -64,6 +64,18 @@ can only send commands then, because the next query could get the old answer. Co
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
 
+### Termination
+
+Messages and answers end with `\n`. Some instruments need something else:
+
+```python
+async with connect(address, write_termination="\r", read_termination="\r\n") as device:
+    ...
+```
+
+The last character of `read_termination` ends an answer. So with `"\r\n"`, an answer that only has a `\n` is
+fine too. HiSLIP and VXI-11 rarely need this, because they mark the end of a message themselves.
+
 ### Data of instruments
 
 ```python

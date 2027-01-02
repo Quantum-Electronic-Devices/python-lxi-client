@@ -92,6 +92,38 @@ async def test_answer(answer: bytes) -> None:
         assert await device.query_bytes("X?") == answer
 
 
+@pytest.mark.parametrize(
+    ("write", "read", "end"),
+    [
+        ("\r\n", "\r\n", b"\r\n"),
+        ("\r\n", "\r\n", b"\n"),
+        ("\r", "\r", b"\r"),
+        ("\r", "\r\n", b"\r\n"),
+        ("", "\n", b"\n"),
+    ],
+)
+async def test_termination(write: str, read: str, end: bytes) -> None:
+    answers = [b"1", b'"a\nb"' if read == "\r" else b'"a"', b"#13\n\r\r,2", b"#13a\n\r"]
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        for answer in answers:
+            assert await reader.read(100) == b"X?" + write.encode()
+            writer.write(answer + end)
+        writer.close()
+
+    async with fake_device(serve) as port:
+        address = SocketAddress(HOST, port)
+        async with connect(address, write_termination=write, read_termination=read) as device:
+            assert [await device.query_bytes("X?") for _ in answers] == answers
+
+
+@pytest.mark.parametrize("termination", ["", "\n\n"])
+async def test_wrong_termination(termination: str) -> None:
+    with pytest.raises(ValueError, match="termination|twice"):
+        async with connect_socket(HOST, read_termination=termination):
+            pass
+
+
 @pytest.mark.parametrize("answer", [b"", b"1", b"#15ab\n"])
 async def test_incomplete_answer(answer: bytes) -> None:
     async with answering(answer) as port, connect_socket(HOST, port) as device:

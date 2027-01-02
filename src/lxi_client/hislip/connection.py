@@ -10,8 +10,9 @@ from typing import NamedTuple, override
 
 from .._background import Background
 from .._streams import limit_connecting, open_stream
+from .._termination import Termination
 from ..addresses import HISLIP_PORT
-from ..connection import DeviceError, InstrumentConnection, encode
+from ..connection import DeviceError, InstrumentConnection
 from ..tls import Tls
 from .login import Login, LoginError, choose_mechanism
 from .messages import HEADER_SIZE, Channel, Message, MessageType
@@ -59,6 +60,8 @@ async def connect_hislip(
     *,
     tls: Tls | None = None,
     login: Login | None = None,
+    write_termination: str = "\n",
+    read_termination: str = "\n",
     connect_timeout: float = 10,
 ) -> AsyncGenerator["HislipConnection"]:
     """Connect to an instrument, and close the connection at the end of the block.
@@ -67,8 +70,13 @@ async def connect_hislip(
     the device requires it. If there is no tls, the certificate of the device has to be signed by an
     authority that the computer trusts.
 
-    Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
+    The write termination is added to each message, and the read termination is removed from each
+    answer. The protocol marks their end too, so most instruments don't need another one.
+
+    Raises a ValueError if the read termination is empty or has its last character twice, an OSError
+    if the connection is not possible, or a TimeoutError after this number of seconds.
     """
+    termination = Termination(write_termination, read_termination)
     async with AsyncExitStack() as stack:
         async with limit_connecting(host, port, connect_timeout):
             synchronous = Channel(*await stack.enter_async_context(open_stream(host, port)))
@@ -101,7 +109,7 @@ async def connect_hislip(
             )
             # Whether the size includes the header is not clear, so assume the worse case
             max_part = max(int.from_bytes(response.payload, "big") - HEADER_SIZE, 1)
-            connection = HislipConnection(synchronous, asynchronous, max_part)
+            connection = HislipConnection(synchronous, asynchronous, max_part, termination)
             await stack.enter_async_context(connection.run())
             if initialization.control_code & _OVERLAPPED:
                 # Only a device clear can change the mode
@@ -181,10 +189,17 @@ class HislipConnection(InstrumentConnection):
     # Those that only have the overlapped mode number their answers on their own. The connection
     # still sends one query after the other then, but it can't recognize an old answer.
 
-    def __init__(self, synchronous: Channel, asynchronous: Channel, max_part: int) -> None:
+    def __init__(
+        self,
+        synchronous: Channel,
+        asynchronous: Channel,
+        max_part: int,
+        termination: Termination,
+    ) -> None:
         self._synchronous = synchronous
         self._asynchronous = asynchronous
         self._max_part = max_part
+        self._termination = termination
         self._closed_because = ""
         """Empty while the connection is open."""
 
@@ -235,13 +250,13 @@ class HislipConnection(InstrumentConnection):
     @override
     async def write(self, message: str | bytes) -> None:
         async with self._exchange:
-            await self._send(encode(message))
+            await self._send(self._termination.encode(message))
             await self._synchronous.drain()
 
     @override
     async def query_bytes(self, message: str | bytes) -> bytes:
         async with self._exchange:
-            await self._send(encode(message))
+            await self._send(self._termination.encode(message))
             self._answer = asyncio.get_running_loop().create_future()
             try:
                 answer = await self._answer
@@ -251,7 +266,7 @@ class HislipConnection(InstrumentConnection):
             finally:
                 self._answer = None
             self._has_new_answer = True
-            return answer.removesuffix(b"\n")
+            return self._termination.remove(answer)
 
     @override
     async def trigger(self) -> None:

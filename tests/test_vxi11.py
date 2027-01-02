@@ -350,6 +350,31 @@ async def test_slow_device() -> None:
     assert received == b"MEASure:VOLTage?\n"
 
 
+async def test_termination() -> None:
+    received: list[bytes] = []
+
+    async def serve(call: Call) -> bytes:
+        match call.procedure:
+            case 10:
+                return create_link(call)
+            case 11:
+                for _ in range(4):
+                    call.arguments.unsigned()
+                received.append(call.arguments.opaque())
+                return call.reply(pack_unsigned(0, len(received[-1])))
+            case 12:
+                return call.reply(pack_unsigned(0, 4) + pack_opaque(b"1\r\n"))
+        return call.reply(pack_unsigned(0))
+
+    async with (
+        fake_device(serve) as port,
+        connect_vxi11(HOST, port=port, write_termination="\r", read_termination="\r\n") as device,
+    ):
+        await device.write("A")
+        assert await device.query_bytes("B?") == b"1"
+    assert received == [b"A\r", b"B?\r"]
+
+
 @pytest.mark.parametrize(
     ("reply", "error", "text"),
     [
