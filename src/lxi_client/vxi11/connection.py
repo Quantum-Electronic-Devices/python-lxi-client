@@ -9,7 +9,8 @@ from enum import IntEnum
 from typing import override
 
 from .._streams import limit_connecting
-from ..connection import DeviceError, InstrumentConnection, encode
+from .._termination import Termination
+from ..connection import DeviceError, InstrumentConnection
 from .interrupts import INTERRUPT, InterruptListener
 from .rpc import Program, ProgramConnection, Results, connect_program
 
@@ -78,14 +79,25 @@ class _Procedure(IntEnum):
 
 @asynccontextmanager
 async def connect_vxi11(
-    host: str, device: str = "inst0", *, port: int | None = None, connect_timeout: float = 10
+    host: str,
+    device: str = "inst0",
+    *,
+    port: int | None = None,
+    write_termination: str = "\n",
+    read_termination: str = "\n",
+    connect_timeout: float = 10,
 ) -> AsyncGenerator["Vxi11Connection"]:
     """Connect to an instrument, and close the connection at the end of the block.
 
     Without a port, the device tells which one it uses. VXI-11 has neither encryption nor a login.
 
-    Raises an OSError if this is not possible, or a TimeoutError after this number of seconds.
+    The write termination is added to each message, and the read termination is removed from each
+    answer. The protocol marks their end too, so most instruments don't need another one.
+
+    Raises a ValueError if the read termination is empty or has its last character twice, an OSError
+    if the connection is not possible, or a TimeoutError after this number of seconds.
     """
+    termination = Termination(write_termination, read_termination)
     loop = asyncio.get_running_loop()
     end = loop.time() + connect_timeout
     async with AsyncExitStack() as stack:
@@ -95,7 +107,9 @@ async def connect_vxi11(
                     port = await _find_port(host)
             async with limit_connecting(host, port, end - loop.time()):
                 program = await stack.enter_async_context(connect_program(host, port, CORE))
-                connection = await stack.enter_async_context(_create_link(program, device))
+                connection = await stack.enter_async_context(
+                    _create_link(program, device, termination)
+                )
         except DeviceError as error:
             raise ConnectionRefusedError(str(error)) from None
         yield connection
@@ -112,7 +126,7 @@ async def _find_port(host: str) -> int:
 
 @asynccontextmanager
 async def _create_link(
-    program: ProgramConnection, device: str
+    program: ProgramConnection, device: str, termination: Termination
 ) -> AsyncGenerator["Vxi11Connection"]:
     """Open the link to one of the instruments of the device, and close it in the end."""
     # A number for the client, and that it doesn't want a lock
@@ -124,7 +138,7 @@ async def _create_link(
     # The port to abort calls
     results.read_number()
     max_part = max(results.read_number(), _MIN_PART)
-    connection = Vxi11Connection(program, link, max_part)
+    connection = Vxi11Connection(program, link, max_part, termination)
     try:
         yield connection
     finally:
@@ -146,10 +160,13 @@ class Vxi11Connection(InstrumentConnection):
     that it can't get the old answer.
     """
 
-    def __init__(self, program: ProgramConnection, link: int, max_part: int) -> None:
+    def __init__(
+        self, program: ProgramConnection, link: int, max_part: int, termination: Termination
+    ) -> None:
         self._program = program
         self._link = link
         self._max_part = max_part
+        self._termination = termination
         self._background = program.background
         # Each message needs the link for itself until its answer has arrived
         self._exchange = asyncio.Lock()
@@ -168,7 +185,7 @@ class Vxi11Connection(InstrumentConnection):
 
     @override
     async def write(self, message: str | bytes) -> None:
-        data = encode(message)
+        data = self._termination.encode(message)
         await self._background.run(self._exchange, lambda: self._write(data))
 
     async def _write(self, data: bytes) -> None:
@@ -182,10 +199,10 @@ class Vxi11Connection(InstrumentConnection):
         async with self._exchange:
             await self._prepare()
             self._is_incomplete = True
-            await self._send(encode(message))
+            await self._send(self._termination.encode(message))
             answer = await self._read_answer()
             self._is_incomplete = False
-            return answer.removesuffix(b"\n")
+            return self._termination.remove(answer)
 
     @override
     async def trigger(self) -> None:

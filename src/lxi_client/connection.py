@@ -36,11 +36,11 @@ class Connection(ABC):
 
     @abstractmethod
     async def write(self, message: str | bytes) -> None:
-        """Send a message that has no answer. The newline at its end is added."""
+        """Send a message that has no answer. The write termination is added to it."""
 
     @abstractmethod
     async def query_bytes(self, message: str | bytes) -> bytes:
-        """Send a message and return its answer, without the newline at the end."""
+        """Send a message and return its answer, without the read termination."""
 
     async def query(self, message: str | bytes) -> str:
         """Send a message and return its answer, without the white space around it."""
@@ -141,10 +141,3 @@ class InstrumentConnection(Connection):
     @abstractmethod
     async def go_to_local(self) -> None:
         """Enable the front panel."""
-
-
-def encode(message: str | bytes) -> bytes:
-    """Return what to send for a message."""
-    if isinstance(message, str):
-        message = message.rstrip("\r\n").encode("latin-1")
-    return message + b"\n"

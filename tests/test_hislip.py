@@ -7,7 +7,7 @@ import pytest
 from fake_hislip import FIRST_ID, FakeHislip, fake_hislip
 from servers import HOST
 
-from lxi_client import DeviceError, connect, connect_hislip
+from lxi_client import DeviceError, HislipAddress, connect, connect_hislip
 from lxi_client.hislip.messages import Message, MessageType
 
 
@@ -98,6 +98,16 @@ async def test_long_message() -> None:
         assert await device.query("1234567") == "ababc"
         await device.write("1")
         await device.write("2")
+
+
+async def test_termination() -> None:
+    async def script(device: FakeHislip) -> None:
+        device.answer(await device.expect(b"A?\r"), b"1\r\n")
+
+    async with fake_hislip(script) as port:
+        address = HislipAddress(HOST, port=port)
+        async with connect(address, write_termination="\r", read_termination="\r\n") as device:
+            assert await device.query_bytes("A?") == b"1"
 
 
 async def test_late_answer() -> None:
