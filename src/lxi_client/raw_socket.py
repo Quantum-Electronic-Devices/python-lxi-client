@@ -105,11 +105,20 @@ class SocketConnection(Connection):
 
     @override
     async def query_bytes(self, message: str | bytes) -> bytes:
+        return await self._exchange(message)
+
+    @override
+    async def read_bytes(self) -> bytes:
+        return await self._exchange(None)
+
+    async def _exchange(self, message: str | bytes | None) -> bytes:
+        """Send the message if there is one, and return the next answer."""
         async with self._lock:
             if self._dropping is not None:
                 raise ConnectionAbortedError("There are no more answers, as a query was cancelled")
             try:
-                await self._send(message)
+                if message is not None:
+                    await self._send(message)
                 return await self._read_answer()
             except asyncio.CancelledError:
                 self._dropping = self._background.start(self._drop_answers())

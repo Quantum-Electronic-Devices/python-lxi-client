@@ -64,6 +64,18 @@ can only send commands then, because the next query could get the old answer. Co
 `query()` returns text. `query_bytes()` is for binary data. Both can be used by several tasks at the
 same time.
 
+`read()` and `read_bytes()` wait for an answer without sending anything. They are for instruments that send
+data on their own, and for starting a measurement now and getting its result later:
+
+```python
+await device.write("READ?")
+...
+print(await device.read())
+```
+
+Read the answer before the next message. HiSLIP and VXI-11 drop it otherwise, and with a raw socket, the next
+query gets it.
+
 ### Termination
 
 Messages and answers end with `\n`. Some instruments need something else:
